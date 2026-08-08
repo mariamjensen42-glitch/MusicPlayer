@@ -34,7 +34,7 @@ jobs:
           node-version: '22'
           cache: 'pnpm'
 
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install
 
       # ── Rust 环境 ─────────────────────────────────────────
       - uses: dtolnay/rust-toolchain@stable

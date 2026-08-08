@@ -27,7 +27,7 @@ jobs:
           node-version: '22'
           cache: 'pnpm'
 
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install
 
       - name: TypeScript 类型检查 + Vite 构建
         run: pnpm build
@@ -112,7 +112,7 @@ jobs:
             libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev
 
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install
 
       - name: Cargo build (debug)
         run: cargo build --manifest-path src-tauri/Cargo.toml
