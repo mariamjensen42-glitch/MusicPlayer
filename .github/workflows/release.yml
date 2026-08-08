@@ -34,7 +34,7 @@ jobs:
           node-version: '22'
           cache: 'pnpm'
 
-      - run: pnpm install
+      - run: pnpm install --no-frozen-lockfile
 
       # ── 预编译前端 (Tauri 需要 dist/) ────────────────────
       - name: 编译前端 (TypeScript + Vite)
