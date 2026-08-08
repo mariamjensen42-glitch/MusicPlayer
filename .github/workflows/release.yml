@@ -36,6 +36,10 @@ jobs:
 
       - run: pnpm install
 
+      # ── 预编译前端 (Tauri 需要 dist/) ────────────────────
+      - name: 编译前端 (TypeScript + Vite)
+        run: pnpm build
+
       # ── Rust 环境 ─────────────────────────────────────────
       - uses: dtolnay/rust-toolchain@stable
 
@@ -81,4 +85,3 @@ jobs:
             > 由 GitHub Actions 自动构建
           releaseDraft: true
           prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || false }}
-          beforeBuildCommand: pnpm build
