@@ -1,0 +1,69 @@
+:root {
+  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 400;
+
+  color-scheme: dark;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-text-size-adjust: 100%;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* ── 自定义标题栏 ── */
+
+.tb {
+  height: 34px;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  user-select: none;
+  flex: 0 0 auto;
+  padding: 0 4px;
+  z-index: 10;
+}
+
+.tb-ctrls {
+  display: flex;
+  height: 100%;
+}
+
+.tb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: #888;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.tb-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #d9d9d9;
+}
+
+.tb-btn.tb-close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
