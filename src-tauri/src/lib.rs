@@ -247,7 +247,9 @@ fn scan_folder_sync(dir: &str) -> Result<Vec<AudioTrack>, String> {
     Ok(tracks)
 }
 
-fn parse_audio(path: &Path) -> Result<(f64, Option<String>, Option<String>, Option<String>, Option<String>), String> {
+type AudioMeta = (f64, Option<String>, Option<String>, Option<String>, Option<String>);
+
+fn parse_audio(path: &Path) -> Result<AudioMeta, String> {
     use base64::Engine;
     let tagged = lofty::read_from_path(path)
         .map_err(|e| format!("无法读取音频：{e}"))?;
@@ -684,7 +686,7 @@ async fn add_watch_folder(
     // 后台初始扫描：将文件夹内已有音频全部入库
     let app_clone = app.clone();
     let folder = path.clone();
-    let _ = tauri::async_runtime::spawn_blocking(move || {
+    let _handle = tauri::async_runtime::spawn_blocking(move || {
         match scan_folder_sync(&folder) {
             Ok(tracks) => {
                 let _ = app_clone.emit(
