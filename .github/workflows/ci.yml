@@ -3,8 +3,10 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -15,6 +17,8 @@ jobs:
   frontend:
     name: Frontend (TypeScript + Vite)
     runs-on: ubuntu-latest
+    # tag push 时跳过（完整构建由 build-matrix / Release 流程负责）
+    if: github.ref_type != 'tag'
     steps:
       - uses: actions/checkout@v4
 
@@ -36,6 +40,8 @@ jobs:
   backend:
     name: Backend (Rust ${{ matrix.toolchain }})
     runs-on: ubuntu-latest
+    # tag push 时跳过（完整构建由 build-matrix / Release 流程负责）
+    if: github.ref_type != 'tag'
     strategy:
       matrix:
         toolchain: [stable]
@@ -74,10 +80,10 @@ jobs:
       - name: Cargo test
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-  # ── 全平台 Tauri 构建验证 (仅 main 分支 push) ────────────
+  # ── 全平台 Tauri 构建验证 (仅手动触发或 tag push) ────────
   build-matrix:
     name: Tauri Build (${{ matrix.os }})
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
