@@ -2,6 +2,13 @@
 
 一个基于 **Tauri 2** + **React 19** + **TypeScript** 构建的桌面端本地音乐播放器。支持扫描本地音频文件目录、解析内嵌元数据（封面/艺术家/专辑/歌词）、播放列表管理、播放队列、多种播放模式，以及内嵌 DeepSeek AI 聊天助手。
 
+## 项目主页
+
+产品介绍页位于 `docs/index.html`，已发布在 GitHub Pages（本仓库 Settings → Pages → Deploy from a branch → `main` 分支 `/docs` 目录）：
+
+- 线上地址：`https://<your-username>.github.io/MusicPlayer/`
+- 本地预览：直接用浏览器打开 `docs/index.html` 即可
+
 ## 功能特性
 
 - **本地音频扫描** — 选择文件夹，自动递归扫描 mp3、flac、wav、ogg 等主流格式，并提取 ID3/Vorbis 标签

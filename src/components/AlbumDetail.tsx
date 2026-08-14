@@ -1,8 +1,9 @@
-import { useMemo, useState, useCallback } from "react";
-import type { Track, GenerateDescResult } from "./types";
-import { IconBars, IconPlaySm, IconNote, IconTrash, IconShuffle } from "./icons";
-import { formatTime, hashHue } from "./utils";
+import { useEffect, useMemo, useState, useCallback } from "react";
+import type { Track, GenerateDescResult } from "../types";
+import { IconBars, IconPlaySm, IconNote, IconShuffle } from "./icons";
+import { formatTime, hashHue } from "../lib/utils";
 import { invoke } from "@tauri-apps/api/core";
+import { buildTrackMenu, TrackContextMenu, type TrackMenuState } from "./TrackContextMenu";
 
 interface Props {
   albumName: string;
@@ -12,9 +13,12 @@ interface Props {
   removeTrack: (id: string) => void;
   addToQueue: (key: string) => void;
   onShuffle: () => void;
+  onPlayNext: (key: string) => void;
+  onEditTags: (keys: string[]) => void;
+  onShowInfo: (key: string) => void;
 }
 
-export function AlbumDetail({ albumName, tracks, currentId, onPlay, removeTrack, addToQueue, onShuffle }: Props) {
+export function AlbumDetail({ albumName, tracks, currentId, onPlay, removeTrack, addToQueue, onShuffle, onPlayNext, onEditTags, onShowInfo }: Props) {
   const cover = useMemo(() => tracks.find((t) => t.cover)?.cover, [tracks]);
   const artist = useMemo(() => {
     const a = tracks.find((t) => t.artist)?.artist;
@@ -22,6 +26,10 @@ export function AlbumDetail({ albumName, tracks, currentId, onPlay, removeTrack,
   }, [tracks]);
   const [desc, setDesc] = useState<string | null>(null);
   const [descLoading, setDescLoading] = useState(false);
+  const [menu, setMenu] = useState<TrackMenuState | null>(null);
+
+  // 切换专辑时重置 AI 描述，避免上一张专辑的描述残留
+  useEffect(() => { setDesc(null); setDescLoading(false); }, [albumName]);
 
   const duration = useMemo(() => tracks.reduce((sum, t) => sum + t.duration, 0), [tracks]);
   const hours = Math.floor(duration / 3600);
@@ -114,6 +122,22 @@ export function AlbumDetail({ albumName, tracks, currentId, onPlay, removeTrack,
                 key={t.id}
                 className={"sp-track" + (t.id === currentId ? " active" : "")}
                 onClick={() => onPlay(t.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setMenu({
+                    x: e.clientX,
+                    y: e.clientY,
+                    items: buildTrackMenu({
+                      track: t,
+                      onPlay: () => onPlay(t.id),
+                      onPlayNext: () => onPlayNext(t.key),
+                      onAddToQueue: () => addToQueue(t.key),
+                      onShowInfo: () => onShowInfo(t.key),
+                      onEditTags: () => onEditTags([t.key]),
+                      onRemove: () => removeTrack(t.id),
+                    }),
+                  });
+                }}
               >
                 <span className="sp-col-idx">
                   {t.id === currentId ? IconBars : (
@@ -131,15 +155,13 @@ export function AlbumDetail({ albumName, tracks, currentId, onPlay, removeTrack,
                 </span>
                 <span className="sp-col-artist" title={t.artist || "未知艺术家"}>{t.artist || "未知艺术家"}</span>
                 <span className="sp-col-dur">{formatTime(t.duration)}</span>
-                <span className="sp-col-del">
-                  <button className="sp-queue-add" title="添加到队列" onClick={(e) => { e.stopPropagation(); addToQueue(t.key); }}>+</button>
-                  <button className="sp-del-btn" title="删除" onClick={(e) => { e.stopPropagation(); removeTrack(t.id); }}>{IconTrash}</button>
-                </span>
+                <span className="sp-col-del" />
               </div>
             ))}
           </div>
         </div>
       </div>
+      <TrackContextMenu menu={menu} onClose={() => setMenu(null)} />
     </div>
   );
 }

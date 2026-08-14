@@ -29,3 +29,6 @@ dist-ssr
 
 # WorkBuddy project data
 .workbuddy/
+
+# Reasonix agent workspace
+.reasonix/

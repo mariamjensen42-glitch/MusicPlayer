@@ -1,0 +1,839 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Local Music Player — 一款开源的桌面本地音乐播放器</title>
+<meta name="description" content="Local Music Player 是一款基于 Tauri 2 + React 19 + Rust 构建的桌面本地音乐播放器：Spotify 风格深色 UI、交叉淡化、在线歌词、标签编辑、DeepSeek AI 助手。" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%231db954' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18V5l12-2v13'/%3E%3Ccircle cx='6' cy='18' r='3'/%3E%3Ccircle cx='18' cy='16' r='3'/%3E%3C/svg%3E" />
+<style>
+  :root {
+    --bg: #121212;
+    --bg-deep: #0c0c0c;
+    --sidebar: #0f0f0f;
+    --card: #181818;
+    --card-hover: #282828;
+    --border: #262626;
+    --text: #ffffff;
+    --text-secondary: #b3b3b3;
+    --text-muted: #7a7a7a;
+    --accent: #1db954;
+    --accent-hover: #1ed760;
+    --radius: 10px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    --mono: "SF Mono", "JetBrains Mono", Consolas, "Courier New", monospace;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    line-height: 1.7;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { color: var(--accent-hover); }
+
+  .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+  /* ---------- 顶部导航 ---------- */
+  nav {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: rgba(12, 12, 12, 0.82);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .nav-inner {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 14px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .logo {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--text);
+    font-weight: 700;
+    font-size: 16px;
+    letter-spacing: 0.2px;
+  }
+  .logo svg { display: block; }
+  .logo span b { color: var(--accent); }
+  .nav-links { display: flex; align-items: center; gap: 22px; }
+  .nav-links a {
+    color: var(--text-secondary);
+    font-size: 14px;
+    transition: color 0.15s;
+  }
+  .nav-links a:hover { color: var(--text); }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 18px;
+    border-radius: 999px;
+    font-size: 14px;
+    font-weight: 600;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.18s;
+  }
+  .btn-primary {
+    background: var(--accent);
+    color: #000 !important;
+  }
+  .btn-primary:hover { background: var(--accent-hover); transform: translateY(-1px); }
+  .btn-ghost {
+    background: transparent;
+    color: var(--text) !important;
+    border-color: #3a3a3a;
+  }
+  .btn-ghost:hover { border-color: var(--text-secondary); }
+
+  /* ---------- Hero ---------- */
+  .hero {
+    position: relative;
+    padding: 88px 0 64px;
+    overflow: hidden;
+  }
+  .hero::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background:
+      radial-gradient(600px 320px at 15% 0%, rgba(29, 185, 84, 0.14), transparent 65%),
+      radial-gradient(700px 380px at 90% 10%, rgba(29, 185, 84, 0.07), transparent 60%);
+    pointer-events: none;
+  }
+  .hero-grid {
+    position: relative;
+    display: grid;
+    grid-template-columns: 1.05fr 1fr;
+    gap: 56px;
+    align-items: center;
+  }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+  .badge {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(29, 185, 84, 0.12);
+    color: #4ade80;
+    border: 1px solid rgba(29, 185, 84, 0.3);
+    letter-spacing: 0.3px;
+  }
+  .hero h1 {
+    font-size: clamp(38px, 5vw, 56px);
+    line-height: 1.15;
+    font-weight: 800;
+    letter-spacing: -0.5px;
+  }
+  .hero h1 .grad {
+    background: linear-gradient(100deg, #ffffff 30%, #1db954 90%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .hero p.sub {
+    margin: 20px 0 28px;
+    font-size: 17px;
+    color: var(--text-secondary);
+    max-width: 540px;
+  }
+  .hero-cta { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 30px; }
+  .hero-points { list-style: none; display: grid; gap: 8px; }
+  .hero-points li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--text-secondary);
+    font-size: 14.5px;
+  }
+  .hero-points svg { color: var(--accent); flex-shrink: 0; }
+
+  /* ---------- 应用窗口 mock ---------- */
+  .app-mock {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+    font-size: 13px;
+  }
+  .mock-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 11px 14px;
+    background: #1c1c1c;
+    border-bottom: 1px solid var(--border);
+  }
+  .mock-dot { width: 11px; height: 11px; border-radius: 50%; }
+  .mock-dot.r { background: #ff5f57; }
+  .mock-dot.y { background: #febc2e; }
+  .mock-dot.g { background: #28c840; }
+  .mock-title {
+    margin-left: 8px;
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .mock-body { display: grid; grid-template-columns: 158px 1fr; }
+  .mock-sidebar { background: var(--sidebar); padding: 14px 0; }
+  .mock-side-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 16px;
+    color: var(--text-secondary);
+    font-weight: 600;
+    font-size: 12.5px;
+  }
+  .mock-side-item.active {
+    color: var(--text);
+    background: linear-gradient(90deg, rgba(29, 185, 84, 0.16), transparent);
+    border-left: 2px solid var(--accent);
+  }
+  .mock-side-label {
+    padding: 14px 16px 5px;
+    color: var(--text-muted);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+  }
+  .mock-side-item.small { font-weight: 500; font-size: 12px; color: var(--text-muted); }
+  .mock-main { padding: 16px; min-width: 0; }
+  .mock-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+  .mock-head h3 { font-size: 15px; font-weight: 700; }
+  .mock-head span { font-size: 11.5px; color: var(--text-muted); }
+  .mock-row {
+    display: grid;
+    grid-template-columns: 26px 2.6fr 1.6fr 1fr 46px;
+    gap: 10px;
+    align-items: center;
+    padding: 7px 8px;
+    border-radius: 6px;
+    color: var(--text-secondary);
+  }
+  .mock-row:hover { background: rgba(255, 255, 255, 0.05); }
+  .m-idx { color: var(--text-muted); font-size: 12px; text-align: center; }
+  .m-dur { color: var(--text-muted); font-size: 11.5px; text-align: right; }
+  .mock-row .t { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .mock-cover {
+    width: 30px; height: 30px;
+    border-radius: 4px;
+    flex-shrink: 0;
+    background: linear-gradient(135deg, #2f9e5f, #14532d);
+  }
+  .mock-cover.c2 { background: linear-gradient(135deg, #7c5cbf, #37246b); }
+  .mock-cover.c3 { background: linear-gradient(135deg, #e07b39, #7a3a12); }
+  .mock-row .t b {
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mock-row .t span {
+    font-size: 11.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mock-row.dur { color: var(--text-muted); font-size: 11.5px; text-align: right; }
+  .mock-eq {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 14px;
+    justify-content: center;
+  }
+  .mock-eq i {
+    width: 3px;
+    background: var(--accent);
+    border-radius: 1px;
+    animation: eq 0.9s ease-in-out infinite;
+  }
+  .mock-eq i:nth-child(1) { height: 6px; animation-delay: 0s; }
+  .mock-eq i:nth-child(2) { height: 13px; animation-delay: 0.15s; }
+  .mock-eq i:nth-child(3) { height: 9px; animation-delay: 0.3s; }
+  .mock-eq i:nth-child(4) { height: 12px; animation-delay: 0.45s; }
+  @keyframes eq {
+    0%, 100% { transform: scaleY(0.5); }
+    50% { transform: scaleY(1); }
+  }
+  .mock-player {
+    display: grid;
+    grid-template-columns: 1fr 2fr 1fr;
+    align-items: center;
+    gap: 14px;
+    padding: 12px 16px;
+    background: #1c1c1c;
+    border-top: 1px solid var(--border);
+  }
+  .mock-now { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .mock-now .mock-cover { width: 38px; height: 38px; }
+  .mock-now b { display: block; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mock-now span { font-size: 11px; color: var(--text-muted); }
+  .mock-controls { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .mock-btns { display: flex; align-items: center; gap: 16px; color: var(--text-secondary); }
+  .mock-btns .play {
+    width: 30px; height: 30px;
+    border-radius: 50%;
+    background: var(--text);
+    color: #000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .mock-progress { display: flex; align-items: center; gap: 8px; width: 100%; color: var(--text-muted); font-size: 10px; }
+  .mock-track { flex: 1; height: 4px; border-radius: 2px; background: #3d3d3d; position: relative; }
+  .mock-track::after {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 46%;
+    border-radius: 2px;
+    background: var(--accent);
+  }
+  .mock-track::before {
+    content: "";
+    position: absolute;
+    left: 46%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 10px; height: 10px;
+    border-radius: 50%;
+    background: var(--text);
+    box-shadow: 0 0 0 3px rgba(255,255,255,0.15);
+  }
+  .mock-vol { display: flex; align-items: center; justify-content: flex-end; gap: 7px; color: var(--text-muted); }
+  .mock-vol .mock-track { flex: 0 0 70px; }
+
+  /* ---------- 区块通用 ---------- */
+  section { padding: 72px 0; }
+  .section-head { text-align: center; max-width: 640px; margin: 0 auto 48px; }
+  .section-head .kicker {
+    color: var(--accent);
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    margin-bottom: 10px;
+  }
+  .section-head h2 { font-size: clamp(26px, 3.4vw, 36px); font-weight: 800; letter-spacing: -0.3px; }
+  .section-head p { margin-top: 12px; color: var(--text-secondary); font-size: 15.5px; }
+
+  /* ---------- 功能卡片 ---------- */
+  #features { background: var(--bg-deep); }
+  .feat-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
+    gap: 18px;
+  }
+  .feat-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 24px 22px;
+    transition: transform 0.18s, border-color 0.18s, background 0.18s;
+  }
+  .feat-card:hover {
+    transform: translateY(-3px);
+    border-color: rgba(29, 185, 84, 0.45);
+    background: #1d1d1d;
+  }
+  .feat-icon {
+    width: 42px; height: 42px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(29, 185, 84, 0.12);
+    border: 1px solid rgba(29, 185, 84, 0.25);
+    color: var(--accent);
+    margin-bottom: 16px;
+  }
+  .feat-card h3 { font-size: 16.5px; font-weight: 700; margin-bottom: 8px; }
+  .feat-card p { font-size: 14px; color: var(--text-secondary); }
+  .feat-card .tag {
+    display: inline-block;
+    margin-top: 12px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #4ade80;
+    background: rgba(29, 185, 84, 0.1);
+    padding: 3px 10px;
+    border-radius: 999px;
+  }
+
+  /* ---------- 技术栈 ---------- */
+  .tech-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+    gap: 18px;
+  }
+  .tech-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 22px 24px;
+  }
+  .tech-card h3 {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    margin-bottom: 14px;
+  }
+  .tech-card ul { list-style: none; display: grid; gap: 11px; }
+  .tech-card li { display: flex; align-items: baseline; gap: 10px; font-size: 14px; }
+  .tech-card li .dot { color: var(--accent); }
+  .tech-card li b { font-weight: 600; }
+  .tech-card li span { color: var(--text-secondary); }
+
+  /* ---------- 快速开始 ---------- */
+  #quickstart { background: var(--bg-deep); }
+  .qs-wrap { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
+  .qs-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 24px;
+    min-width: 0;
+  }
+  .qs-card h3 { font-size: 17px; font-weight: 700; margin-bottom: 6px; }
+  .qs-card > p { font-size: 13.5px; color: var(--text-secondary); margin-bottom: 18px; }
+  .qs-steps { list-style: none; counter-reset: step; display: grid; gap: 14px; }
+  .qs-steps li {
+    counter-increment: step;
+    display: grid;
+    grid-template-columns: 30px minmax(0, 1fr);
+    gap: 12px;
+    font-size: 14px;
+    color: var(--text-secondary);
+  }
+  .qs-steps li > span { min-width: 0; overflow-wrap: anywhere; }
+  .qs-steps li::before {
+    content: counter(step);
+    width: 30px; height: 30px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    font-weight: 700;
+    background: rgba(29, 185, 84, 0.14);
+    color: var(--accent);
+    border: 1px solid rgba(29, 185, 84, 0.3);
+  }
+  .qs-steps b { color: var(--text); }
+  pre.code {
+    background: #0d0d0d;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px 18px;
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.9;
+    overflow-x: auto;
+    color: #d7d7d7;
+  }
+  pre.code .c { color: var(--text-muted); }
+  pre.code .g { color: var(--accent); }
+  .env-row {
+    display: grid;
+    grid-template-columns: 150px 1fr;
+    gap: 8px 14px;
+    margin-top: 10px;
+    font-family: var(--mono);
+    font-size: 12.5px;
+  }
+  .env-row dt { color: var(--accent); font-weight: 600; }
+  .env-row dd { color: var(--text-secondary); word-break: break-all; }
+  .req-list { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+  .req-chip {
+    font-size: 13px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: #1d1d1d;
+    color: var(--text-secondary);
+  }
+  .req-chip b { color: var(--text); font-weight: 600; }
+
+  /* ---------- Footer ---------- */
+  footer {
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    padding: 40px 0 48px;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+  .footer-inner {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 0 24px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .footer-links { display: flex; gap: 20px; }
+
+  /* ---------- 滚动显现 ---------- */
+  .reveal { opacity: 0; transform: translateY(18px); transition: opacity 0.6s ease, transform 0.6s ease; }
+  .reveal.visible { opacity: 1; transform: none; }
+
+  /* ---------- 响应式 ---------- */
+  @media (max-width: 900px) {
+    .hero { padding: 56px 0 40px; }
+    .hero-grid { grid-template-columns: 1fr; gap: 40px; }
+    .qs-wrap { grid-template-columns: minmax(0, 1fr); }
+    .nav-links a:not(.btn) { display: none; }
+    .mock-body { grid-template-columns: 1fr; }
+    .mock-sidebar { display: none; }
+  }
+  @media (max-width: 520px) {
+    .mock-player { grid-template-columns: 1fr; }
+    .mock-vol { display: none; }
+  }
+</style>
+<noscript><style>.reveal { opacity: 1; transform: none; }</style></noscript>
+</head>
+<body>
+
+<nav>
+  <div class="nav-inner">
+    <a class="logo" href="#top">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#1db954" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+      <span>Local&nbsp;<b>Music</b></span>
+    </a>
+    <div class="nav-links">
+      <a href="#features">功能特性</a>
+      <a href="#tech">技术栈</a>
+      <a href="#quickstart">快速开始</a>
+      <a class="btn btn-primary" href="https://github.com/mariamjensen42-glitch/MusicPlayer" target="_blank" rel="noopener">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55v-2.17c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.35.96.1-.75.4-1.25.72-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .96-.31 3.15 1.18a10.9 10.9 0 0 1 5.74 0c2.19-1.49 3.15-1.18 3.15-1.18.62 1.59.23 2.76.11 3.05.73.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.25 5.67.41.35.77 1.05.77 2.12v3.14c0 .3.21.66.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+        GitHub
+      </a>
+    </div>
+  </div>
+</nav>
+
+<!-- ================= Hero ================= -->
+<header class="hero" id="top">
+  <div class="container hero-grid">
+    <div>
+      <div class="badges">
+        <span class="badge">Tauri 2</span>
+        <span class="badge">React 19</span>
+        <span class="badge">Rust</span>
+        <span class="badge">本地优先</span>
+      </div>
+      <h1>你的本地音乐库，<br /><span class="grad">重获主权的播放器</span></h1>
+      <p class="sub">
+        Local Music Player 是一款开源的桌面本地音乐播放器。扫描本地文件夹建立音乐库，
+        元数据与封面完全留存在本地；支持交叉淡化、在线歌词、标签编辑与内嵌 DeepSeek AI 助手，
+        用 Spotify 风格的深色界面，回归纯粹的音乐体验。
+      </p>
+      <div class="hero-cta">
+        <a class="btn btn-primary" href="#quickstart">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          快速开始
+        </a>
+        <a class="btn btn-ghost" href="#features">浏览功能</a>
+      </div>
+      <ul class="hero-points">
+        <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>无需登录、无需网络，音乐库与数据完全留在本机</li>
+        <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>可配置的交叉淡化与淡入淡出，曲目无缝衔接</li>
+        <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>网易云 / 酷狗在线歌词，支持逐字卡拉 OK 动效</li>
+        <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>内嵌 DeepSeek AI 聊天助手</li>
+      </ul>
+    </div>
+
+    <!-- 应用窗口 mock -->
+    <div class="app-mock" aria-hidden="true">
+      <div class="mock-bar">
+        <span class="mock-dot r"></span><span class="mock-dot y"></span><span class="mock-dot g"></span>
+        <span class="mock-title">Local Music</span>
+      </div>
+      <div class="mock-body">
+        <div class="mock-sidebar">
+          <div class="mock-side-item active"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="m12 3 9 8h-3v9h-5v-6h-2v6H6v-9H3l9-8Z"/></svg>首页</div>
+          <div class="mock-side-item"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 21v-6"/></svg>你的音乐</div>
+          <div class="mock-side-item"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>搜索</div>
+          <div class="mock-side-item"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/></svg>AI 聊天</div>
+          <div class="mock-side-label">播放列表</div>
+          <div class="mock-side-item small">我的最爱</div>
+          <div class="mock-side-item small">深夜歌单</div>
+          <div class="mock-side-item small">跑步循环</div>
+        </div>
+        <div class="mock-main">
+          <div class="mock-head"><h3>最近播放</h3><span>共 128 首 · 1:42:36</span></div>
+          <div class="mock-row">
+            <span class="m-idx">1</span>
+            <div class="t"><span class="mock-cover"></span><b>海阔天空</b></div>
+            <span>Beyond</span><span>乐与怒</span><span class="m-dur">5:24</span>
+          </div>
+          <div class="mock-row">
+            <span class="m-idx">2</span>
+            <div class="t"><span class="mock-cover c2"></span><b>光年之外</b></div>
+            <span>邓紫棋</span><span>新的心跳</span><span class="m-dur">3:55</span>
+          </div>
+          <div class="mock-row">
+            <span class="m-idx">3</span>
+            <div class="t"><span class="mock-cover c3"></span><b>稻香</b></div>
+            <span>周杰伦</span><span>魔杰座</span><span class="m-dur">3:43</span>
+          </div>
+          <div class="mock-row">
+            <span class="m-idx">4</span>
+            <div class="t"><span class="mock-cover"></span><b>晴天</b></div>
+            <span>周杰伦</span><span>叶惠美</span>
+            <span class="m-dur"><span class="mock-eq"><i></i><i></i><i></i><i></i></span></span>
+          </div>
+          <div class="mock-row">
+            <span class="m-idx">5</span>
+            <div class="t"><span class="mock-cover c2"></span><b>平凡之路</b></div>
+            <span>朴树</span><span>猎户星座</span><span class="m-dur">5:01</span>
+          </div>
+        </div>
+      </div>
+      <div class="mock-player">
+        <div class="mock-now">
+          <span class="mock-cover"></span>
+          <div><b>海阔天空</b><span>Beyond · 乐与怒</span></div>
+        </div>
+        <div class="mock-controls">
+          <div class="mock-btns">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6l-8.5 6Z"/></svg>
+            <span class="play"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5-13-7.5Z"/></svg></span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zM6 6l8.5 6L6 18V6Z"/></svg>
+          </div>
+          <div class="mock-progress"><span>1:32</span><div class="mock-track"></div><span>5:24</span></div>
+        </div>
+        <div class="mock-vol">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+          <div class="mock-track"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<!-- ================= 功能特性 ================= -->
+<section id="features">
+  <div class="container">
+    <div class="section-head reveal">
+      <div class="kicker">Features</div>
+      <h2>专为本地音乐爱好者打造</h2>
+      <p>每一个功能都围绕「不依赖在线服务，把音乐库掌握在自己手里」这一原则设计。</p>
+    </div>
+
+    <div class="feat-grid">
+      <div class="feat-card reveal">
+        <div class="feat-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9L9.2 3.9A2 2 0 0 0 7.5 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg></div>
+        <h3>本地音乐库扫描</h3>
+        <p>选择文件夹后递归扫描 mp3、flac、wav、ogg 等主流格式，通过 lofty 解析 ID3 / Vorbis 元数据，自动提取封面、艺术家与专辑信息。</p>
+        <span class="tag">walkdir + lofty</span>
+      </div>
+
+      <div class="feat-card reveal">
+        <div class="feat-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg></div>
+        <h3>文件夹自动监听</h3>
+        <p>把新下载的音乐丢进已监听的文件夹，应用自动识别并加入音乐库，无需手动重新扫描。</p>
+        <span class="tag">notify · 批量导入</span>
+      </div>
+
+      <div class="feat-card reveal">
+        <div class="feat-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>
+        <h3>交叉淡化播放</h3>
+        <p>双播放器 + 混音器实现曲目间可配置的交叉淡化与淡入淡出，切歌如流。关闭交叉淡化即秒切，进度可控。</p>
+        <span class="tag">rodio · 专用音频线程</span>
+      </div>
+
+      <div class="feat-card reveal">
+        <div class="feat-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v4"/><path d="M16 2v4"/><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M3 10h18"/></svg></div>
+        <h3>播放位置恢复</h3>
+        <p>记住上次播放的曲目与进度，重新打开应用即可接着上次继续听，通勤路上不必再从头开始。</p>
+        <span class="tag">resume_state.json</span>
+      </div>
+
+      <div class="feat-card reveal">
+        <div class="feat-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg></div>
+        <h3>歌词 · 在线与逐字</h3>
+        <p>内嵌歌词、同目录 .lrc 之外，还能一键从网易云 / 酷狗拉取在线歌词，支持逐字卡拉 OK 动效与中文翻译。</p>
+        <span class="tag">NetEase · KuGou · KRC 解码</span>
+      </div>
+
+      <div class="feat-card reveal">
+        <div class="feat-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></div>
+        <h3>标签编辑</h3>
+        <p>批量修改标题 / 艺术家 / 专辑等标签，替换或移除内嵌封面，根据标签重命名文件，还能从文件名反向推断标签。</p>
+        <span class="tag">lofty · 批量写入</span>
+      </div>
+
+      <div class="feat-card reveal">
+        <div class="feat-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg></div>
+        <h3>播放队列与模式</h3>
+        <p>即点即播的待播队列，支持增删与清空；顺序播放、随机播放、单曲循环一键切换，全屏播放页支持歌词跟随。</p>
+        <span class="tag">队列 · 三种播放模式</span>
+      </div>
+
+      <div class="feat-card reveal">
+        <div class="feat-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12l4 6-10 13L2 9l4-6Z"/><path d="M11 3 8 9l4 13 4-13-3-6"/><path d="M2 9h20"/></svg></div>
+        <h3>播放统计</h3>
+        <p>自动记录每首歌的播放次数，首页展示「最常播放」推荐，慢慢了解你的聆听习惯。</p>
+        <span class="tag">本地统计</span>
+      </div>
+
+      <div class="feat-card reveal">
+        <div class="feat-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/></svg></div>
+        <h3>DeepSeek AI 助手</h3>
+        <p>内嵌多轮对话聊天面板，听歌时聊聊音乐话题或让 AI 帮你整理歌单思路，只需配置自己的 API Key。</p>
+        <span class="tag">DeepSeek Chat API</span>
+      </div>
+
+      <div class="feat-card reveal">
+        <div class="feat-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg></div>
+        <h3>Spotify 风格深色 UI</h3>
+        <p>克制的深色主题，界面自适应当前封面主色调渲染，配合自绘标题栏与完整快捷键，看起来就像为本地音乐而生的 Spotify。</p>
+        <span class="tag">自适应封面配色</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 技术栈 ================= -->
+<section id="tech">
+  <div class="container">
+    <div class="section-head reveal">
+      <div class="kicker">Tech Stack</div>
+      <h2>小而快的技术底座</h2>
+      <p>Tauri 让应用安装包小巧、内存占用低，Rust 承担所有重活：扫描、播放、歌词、监听。</p>
+    </div>
+
+    <div class="tech-grid">
+      <div class="tech-card reveal">
+        <h3>桌面框架</h3>
+        <ul>
+          <li><span class="dot">●</span><b>Tauri 2</b> <span>— 轻量级桌面外壳</span></li>
+          <li><span class="dot">●</span><b>React 19</b> <span>+ TypeScript 5.8</span></li>
+          <li><span class="dot">●</span><b>Vite 7</b> <span>+ pnpm 构建前端</span></li>
+          <li><span class="dot">●</span><b>Rust</b> <span>— 全部后端逻辑</span></li>
+        </ul>
+      </div>
+      <div class="tech-card reveal">
+        <h3>音频与元数据</h3>
+        <ul>
+          <li><span class="dot">●</span><b>rodio + symphonia</b> <span>— 播放，专用 OS 线程</span></li>
+          <li><span class="dot">●</span><b>lofty</b> <span>— 标签读写 / 封面 / 音频属性</span></li>
+          <li><span class="dot">●</span><b>walkdir</b> <span>— 递归扫描音乐文件夹</span></li>
+          <li><span class="dot">●</span><b>notify</b> <span>— 文件夹变更监听</span></li>
+        </ul>
+      </div>
+      <div class="tech-card reveal">
+        <h3>网络服务</h3>
+        <ul>
+          <li><span class="dot">●</span><b>reqwest</b> <span>— Rust HTTP 客户端</span></li>
+          <li><span class="dot">●</span><b>NetEase API</b> <span>— 在线歌词（AES 签名）</span></li>
+          <li><span class="dot">●</span><b>KuGou API</b> <span>— 在线歌词（KRC 解码）</span></li>
+          <li><span class="dot">●</span><b>DeepSeek Chat</b> <span>— AI 对话助手</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 快速开始 ================= -->
+<section id="quickstart">
+  <div class="container">
+    <div class="section-head reveal">
+      <div class="kicker">Get Started</div>
+      <h2>五分钟跑起来</h2>
+      <p>需要 Rust、Node.js 与 pnpm，前 4 步即可进入开发模式。</p>
+    </div>
+
+    <div class="qs-wrap">
+      <div class="qs-card reveal">
+        <h3>环境要求</h3>
+        <p>在开始之前，请先安装以下依赖：</p>
+        <div class="req-list">
+          <span class="req-chip"><b>Rust</b> ≥ 1.77</span>
+          <span class="req-chip"><b>Node.js</b> ≥ 18</span>
+          <span class="req-chip"><b>pnpm</b> ≥ 8</span>
+          <span class="req-chip">Windows 10+ / macOS 11+ / Linux</span>
+        </div>
+        <h3 style="margin-top:28px">可选 · 配置 AI 聊天</h3>
+        <p style="margin-bottom:10px">复制环境变量模板并填入你的 DeepSeek API Key（可从 <a href="https://platform.deepseek.com/" target="_blank" rel="noopener">DeepSeek 开放平台</a> 获取）：</p>
+        <pre class="code"><span class="c"># .env（放在项目根目录）</span>
+DEEPSEEK_API_KEY=<span class="g">sk-你的密钥</span>
+DEEPSEEK_MODEL=deepseek-chat  <span class="c"># 可选，默认 deepseek-chat</span></pre>
+      </div>
+
+      <div class="qs-card reveal">
+        <h3>克隆并运行</h3>
+        <p>前四步即可进入开发模式，之后自动热更新。</p>
+        <ol class="qs-steps">
+          <li><span>克隆仓库并进入目录：<br /><b>git clone https://github.com/mariamjensen42-glitch/MusicPlayer.git</b></span></li>
+          <li><span>安装前端依赖：<br /><b>pnpm install</b></span></li>
+          <li><span>（可选）配置 <b>.env</b>，填入 DeepSeek API Key</span></li>
+          <li><span>启动开发模式（首次会编译 Rust，约数分钟）：<br /><b>pnpm tauri dev</b></span></li>
+          <li><span>构建生产版本：<br /><b>pnpm tauri build</b></span></li>
+        </ol>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= Footer ================= -->
+<footer>
+  <div class="footer-inner">
+    <span>© 2026 Local Music Player · 开源项目，使用 <b style="color:var(--text-secondary)">MIT</b> 许可证</span>
+    <div class="footer-links">
+      <a href="https://github.com/mariamjensen42-glitch/MusicPlayer" target="_blank" rel="noopener">GitHub 仓库</a>
+      <a href="#features">功能特性</a>
+      <a href="#top">回到顶部</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+  // 滚动显现动画
+  const observer = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("visible");
+          observer.unobserve(entry.target);
+        }
+      });
+    },
+    { threshold: 0.12 }
+  );
+  document.querySelectorAll(".reveal").forEach((el) => observer.observe(el));
+</script>
+
+</body>
+</html>

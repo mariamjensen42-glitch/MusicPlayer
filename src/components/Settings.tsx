@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { WatchFolder, RustAudioTrack } from "./types";
+import type { WatchFolder, RustAudioTrack, PlayMode } from "../types";
 import { IconFolder, IconPlus, IconTrash } from "./icons";
 import "./Settings.css";
 
@@ -8,6 +8,17 @@ interface Props {
   historyFolders: string[];
   tracks: { key: string }[];
   lyricSize: number;
+  mode: PlayMode;
+  /** 淡入时长（毫秒，0 = 关闭） */
+  fadeInMs: number;
+  /** 交叉淡化时长（毫秒，0 = 关闭） */
+  crossfadeMs: number;
+  onModeChange: (mode: PlayMode) => void;
+  onFadeInChange: (ms: number) => void;
+  onCrossfadeChange: (ms: number) => void;
+  onClearHistory: () => void;
+  onClearStats: () => void;
+  onClearQueue: () => void;
   onWatchFoldersChange: (folders: WatchFolder[]) => void;
   onHistoryFoldersChange: (folders: string[]) => void;
   onTracksAdd: (tracks: RustAudioTrack[]) => void;
@@ -15,8 +26,16 @@ interface Props {
   onToast: (msg: string) => void;
 }
 
+const MODE_OPTIONS: { value: PlayMode; label: string }[] = [
+  { value: "order", label: "顺序" },
+  { value: "random", label: "随机" },
+  { value: "loop", label: "单曲循环" },
+];
+
 export function Settings({
-  watchFolders, historyFolders, tracks, lyricSize,
+  watchFolders, historyFolders, tracks, lyricSize, mode, fadeInMs, crossfadeMs,
+  onModeChange, onFadeInChange, onCrossfadeChange,
+  onClearHistory, onClearStats, onClearQueue,
   onWatchFoldersChange, onHistoryFoldersChange, onTracksAdd, onLyricSizeChange, onToast,
 }: Props) {
 
@@ -91,6 +110,54 @@ export function Settings({
         </div>
       </div>
 
+      {/* ── 播放 ── */}
+      <div className="stg-section">
+        <h3 className="stg-h">播放</h3>
+        <div className="stg-row">
+          <span className="stg-label">播放模式</span>
+          <div className="stg-mode-group">
+            {MODE_OPTIONS.map(({ value, label }) => (
+              <button
+                key={value}
+                className={"stg-mode-btn" + (mode === value ? " active" : "")}
+                onClick={() => onModeChange(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p className="stg-desc">播放模式会跨启动保留</p>
+
+        <div className="stg-row">
+          <span className="stg-label">交叉淡化</span>
+          <input
+            type="range"
+            className="stg-range"
+            min={0}
+            max={3000}
+            step={100}
+            value={crossfadeMs}
+            onChange={(e) => onCrossfadeChange(Number(e.target.value))}
+          />
+          <span className="stg-value">{crossfadeMs === 0 ? "关闭" : `${(crossfadeMs / 1000).toFixed(1)} 秒`}</span>
+        </div>
+        <div className="stg-row">
+          <span className="stg-label">淡入时长</span>
+          <input
+            type="range"
+            className="stg-range"
+            min={0}
+            max={3000}
+            step={100}
+            value={fadeInMs}
+            onChange={(e) => onFadeInChange(Number(e.target.value))}
+          />
+          <span className="stg-value">{fadeInMs === 0 ? "关闭" : `${(fadeInMs / 1000).toFixed(1)} 秒`}</span>
+        </div>
+        <p className="stg-desc">交叉淡化 = 切歌时新旧曲目的重叠时长，设为关闭则立即切换；淡入 = 每首歌开始时的渐入时长</p>
+      </div>
+
       {/* ── 文件夹监控 ── */}
       <div className="stg-section">
         <div className="stg-h-row">
@@ -133,6 +200,34 @@ export function Settings({
           ))}
         </div>
       )}
+
+      {/* ── 数据管理 ── */}
+      <div className="stg-section">
+        <h3 className="stg-h">数据管理</h3>
+        <div className="stg-row">
+          <span className="stg-label">清除播放历史</span>
+          <button className="stg-danger-btn" onClick={onClearHistory}>清除</button>
+        </div>
+        <div className="stg-row">
+          <span className="stg-label">清除播放统计</span>
+          <button className="stg-danger-btn" onClick={onClearStats}>清除</button>
+        </div>
+        <div className="stg-row">
+          <span className="stg-label">清空播放队列</span>
+          <button className="stg-danger-btn" onClick={onClearQueue}>清空</button>
+        </div>
+        <p className="stg-desc">清除操作需要确认，播放历史与统计清除后不可恢复</p>
+      </div>
+
+      {/* ── 关于 ── */}
+      <div className="stg-section">
+        <h3 className="stg-h">关于</h3>
+        <div className="stg-about">
+          <p className="stg-about-name">Local Music Player</p>
+          <p className="stg-about-ver">版本 0.1.0 · 基于 Tauri 2 + React 19 的本地音乐播放器</p>
+          <p className="stg-about-ver">支持扫描本地音频、播放列表、歌词、DeepSeek AI 助手</p>
+        </div>
+      </div>
     </div>
   );
 }

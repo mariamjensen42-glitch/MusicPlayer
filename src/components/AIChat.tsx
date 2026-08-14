@@ -24,6 +24,8 @@ export function AIChat() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // 并发锁：防止快速双击/连按 Enter 时两次请求并发（丢消息/重复回复）
+  const loadingRef = useRef(false);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -32,7 +34,8 @@ export function AIChat() {
 
   async function send() {
     const text = input.trim();
-    if (!text || loading) return;
+    if (!text || loadingRef.current) return;
+    loadingRef.current = true;
 
     setError(null);
     // Append the new user turn to the full conversation history.
@@ -56,6 +59,7 @@ export function AIChat() {
     } catch (e) {
       setError(typeof e === "string" ? e : String(e));
     } finally {
+      loadingRef.current = false;
       setLoading(false);
     }
   }

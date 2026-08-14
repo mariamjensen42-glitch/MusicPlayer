@@ -21,12 +21,19 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
+tauri-plugin-log = "2"
+log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", features = ["json"] }
+aes = "0.8"
+cipher = { version = "0.4", features = ["block-padding", "alloc"] }
+md5 = "0.7"
+flate2 = "1"
 dotenvy = "0.15"
 walkdir = "2"
 lofty = "0.22"
 base64 = "0.22"
 notify = "6"
+rodio = "0.22.2"
 

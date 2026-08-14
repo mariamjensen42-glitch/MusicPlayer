@@ -1,17 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import { Window } from "@tauri-apps/api/window";
+import { isTauri } from "../lib/utils";
 
 export function TitleBar() {
   const [maximized, setMaximized] = useState(false);
   const winRef = useRef<Window | null>(null);
 
   useEffect(() => {
+    // 浏览器开发预览下没有 Tauri 窗口 API，直接跳过，避免崩溃
+    if (!isTauri()) return;
     const w = new Window("main");
     winRef.current = w;
 
-    w.isMaximized().then(setMaximized);
+    w.isMaximized().then(setMaximized).catch(() => {});
     const unlisten = w.onResized(() => {
-      w.isMaximized().then(setMaximized);
+      w.isMaximized().then(setMaximized).catch(() => {});
     });
     return () => {
       unlisten.then((fn) => fn());
@@ -21,6 +24,7 @@ export function TitleBar() {
   return (
     <div data-tauri-drag-region className="tb">
       <div className="tb-ctrls">
+        {!isTauri() ? null : (<>
         <button className="tb-btn" title="最小化" onClick={() => winRef.current?.minimize()}>
           <svg width="12" height="12" viewBox="0 0 12 12">
             <rect x="1" y="5.5" width="10" height="1" fill="currentColor" />
@@ -43,6 +47,7 @@ export function TitleBar() {
             <path d="M1 1L11 11M11 1L1 11" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
           </svg>
         </button>
+        </>)}
       </div>
     </div>
   );

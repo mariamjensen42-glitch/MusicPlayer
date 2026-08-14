@@ -1,12 +1,12 @@
 import { useMemo } from "react";
-import type { ArtistGroup, Track } from "./types";
+import type { ArtistGroup, Track } from "../types";
 import { IconNote, IconPlaySm } from "./icons";
-import { hashHue } from "./utils";
+import { hashHue } from "../lib/utils";
 
 interface Props {
   view: "artists" | "albums" | "folders";
   tracks: Track[];
-  onSelect: (v: "artists" | "albums", key: string) => void;
+  onSelect: (v: "artists" | "albums" | "folders", key: string) => void;
 }
 
 export function ArtistsAlbumsView({ view, tracks, onSelect }: Props) {
@@ -37,7 +37,7 @@ export function ArtistsAlbumsView({ view, tracks, onSelect }: Props) {
         <div
           key={g.name}
           className="sp-card"
-          onClick={() => onSelect(view as "artists" | "albums", g.name)}
+          onClick={() => onSelect(view, g.name)}
         >
           <div
             className="sp-card-cover"

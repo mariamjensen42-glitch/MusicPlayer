@@ -1,45 +1,21 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Track, Playlist, RustAudioTrack, PlayMode, WatchFolder, WatchIngestEvent } from "./types";
-import { formatTime, hashHue, isTauri, isAudioFile, fileToTrack, loadPlaylists, savePlaylists, loadStats, saveStats, loadQueueKeys, saveQueueKeys } from "./utils";
-import { LyricsView } from "./LyricsView";
-import { ArtistsAlbumsView } from "./ArtistsAlbumsView";
-import { ArtistDetail } from "./ArtistDetail";
-import { AlbumDetail } from "./AlbumDetail";
+import type { Track, Playlist, RustAudioTrack, PlayMode, WatchFolder, WatchIngestEvent, PlayerProgressEvent, PlayHistoryEntry, ResumeState, ReadTagResult, LyricLine } from "../types";
+import { hashHue, isTauri, isAudioFile, fileToTrack, rustToTrack, shortName, loadPlaylists, savePlaylists, loadStats, saveStats, loadQueueKeys, saveQueueKeys, loadPlayHistory, savePlayHistory, dedupeIdentity, filterNewRustTracks, loadVolume, saveVolume, loadLyricSize, saveLyricSize, loadPlayMode, savePlayMode, parseLyrics, loadFadeInMs, saveFadeInMs, loadCrossfadeMs, saveCrossfadeMs } from "../lib/utils";
+import { applyKaraokeTiming, fetchOnlineLyric } from "../lib/lyrics";
 import { TitleBar } from "./TitleBar";
 import { Settings } from "./Settings";
-import {
-  IconLogo, IconHome, IconSearch, IconLibrary, IconFolder, IconNote,
-  IconPlus, IconPlay, IconPause, IconPlaySm, IconPauseSm,
-  IconPrev, IconNext, IconShuffle, IconRepeat, IconRepeatOne,
-  IconVolume, IconTrash, IconBars,
-} from "./icons";
+import { Sidebar } from "./Sidebar";
+import { HomeView } from "./HomeView";
+import { SearchView } from "./SearchView";
+import { LibraryView } from "./LibraryView";
+import { PlayerBar } from "./PlayerBar";
+import { QueuePopup } from "./QueuePopup";
+import { NowPlaying } from "./NowPlaying";
+import { TagEditor } from "./TagEditor";
+import { TrackInfoPopup } from "./TrackInfoPopup";
 import "./MusicPlayer.css";
-
-/** 将 Rust 后端返回的 AudioTrack 转为前端 Track */
-function rustToTrack(t: RustAudioTrack): Track {
-  return {
-    id: crypto.randomUUID(),
-    name: t.artist ? `${t.artist} - ${t.name}` : t.name,
-    url: convertFileSrc(t.path),
-    duration: t.duration,
-    size: 0,
-    relPath: t.path,
-    key: t.path,
-    cover: t.cover ?? undefined,
-    artist: t.artist ?? undefined,
-    album: t.album ?? undefined,
-    lyrics: t.lyrics ?? undefined,
-  };
-}
-
-/** 从完整路径中提取最后一级目录名，用于通知中显示 */
-function shortName(path: string | null): string {
-  if (!path) return "文件夹";
-  const parts = path.split(/[/\\]/).filter(Boolean);
-  return parts[parts.length - 1] || path;
-}
 
 export function MusicPlayer() {
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -47,49 +23,149 @@ export function MusicPlayer() {
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [volume, setVolume] = useState(0.8);
-  const [mode, setMode] = useState<PlayMode>("order");
+  const [volume, setVolume] = useState(loadVolume);
+  const [mode, setMode] = useState<PlayMode>(loadPlayMode);
+  // 淡入/交叉淡化时长（毫秒，0 = 关闭），持久化并同步给 Rust 播放器
+  const [fadeInMs, setFadeInMs] = useState(loadFadeInMs);
+  const [crossfadeMs, setCrossfadeMs] = useState(loadCrossfadeMs);
   const [query, setQuery] = useState("");
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ msg: string; undo?: () => void } | null>(null);
   const [activePage, setActivePage] = useState<"home" | "search" | "library" | "player" | "settings">("home");
+  // 进入全屏播放页前的来源页，返回时恢复（避免总是跳回首页）
+  const [playerReturnPage, setPlayerReturnPage] = useState<"home" | "search" | "library" | "settings">("home");
   const [historyFolders, setHistoryFolders] = useState<string[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>(loadPlaylists);
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
-  const [lyricSize, setLyricSize] = useState(20);
-  const [libraryView, setLibraryView] = useState<"all" | "artists" | "albums" | "folders">("all");
+  const [lyricSize, setLyricSize] = useState(loadLyricSize);
+  // 当前曲目歌词行（嵌入标签或在线获取）；null 表示暂无
+  const [lyricLines, setLyricLines] = useState<LyricLine[] | null>(null);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  // 当前歌词来源："embedded" | "netease" | "kugou"，null 表示无歌词
+  const [lyricSource, setLyricSource] = useState<string | null>(null);
+  // 当前歌词的可保存 LRC 文本（在线获取的完整文本，供写回嵌入标签）
+  const [lyricRaw, setLyricRaw] = useState<string | null>(null);
+  const [libraryView, setLibraryView] = useState<"all" | "artists" | "albums" | "folders" | "history">("all");
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [queueKeys, setQueueKeys] = useState<string[]>(loadQueueKeys);
   const [stats, setStats] = useState<Record<string, { count: number; lastPlayed: number }>>(loadStats);
   const [watchFolders, setWatchFolders] = useState<WatchFolder[]>([]);
+  // 上次播放位置恢复：resumeRef 保存后端读到的记录，resumeLoaded 防止与自动播放竞态
+  const resumeRef = useRef<ResumeState | null>(null);
+  const [resumeLoaded, setResumeLoaded] = useState(false);
+  // 标签编辑器：null 关闭，非空为要编辑的曲目 key 列表（多首 = 批量）
+  const [tagEditorKeys, setTagEditorKeys] = useState<string[] | null>(null);
+  // 歌曲详细信息弹窗：null 关闭
+  const [infoTrackKey, setInfoTrackKey] = useState<string | null>(null);
+  // 播放历史（最近播放，最新在前）
+  const [playHistory, setPlayHistory] = useState<PlayHistoryEntry[]>(loadPlayHistory);
+  // 撤销栈：{ label, undo }，undo 闭包捕获操作前的状态快照
+  const [undoStack, setUndoStack] = useState<{ label: string; undo: () => void }[]>([]);
+  // 撤销栈的实时镜像，避免 performUndo 读到陈旧闭包
+  const undoStackRef = useRef(undoStack);
 
   // 库页面状态
-  const [libQuery, setLibQuery] = useState("");
   const [libSort, setLibSort] = useState<{ key: "name" | "artist" | "album" | "duration"; asc: boolean }>({ key: "name", asc: true });
-  const [queueExpanded, setQueueExpanded] = useState(true);
+  const [queueOpen, setQueueOpen] = useState(false);
 
-  const audioRef = useRef<HTMLAudioElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   // 始终持有最新 tracks，供 watch-ingest 事件回调做去重判断（避免闭包陈旧值）
   const tracksRef = useRef<Track[]>([]);
+  // 播放结束事件回调：始终指向最新的 handleEnded（避免事件监听闭包陈旧）
+  const handleEndedRef = useRef<() => void>(() => {});
 
   const current = tracks.find((t) => t.id === currentId) ?? null;
+  const infoTrack = infoTrackKey ? tracks.find((t) => t.key === infoTrackKey) ?? null : null;
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return tracks;
-    return tracks.filter((t) => t.name.toLowerCase().includes(q));
+    // 标题 / 艺术家 / 专辑 任一命中即显示，标题命中优先排序
+    return tracks
+      .filter((t) =>
+        t.name.toLowerCase().includes(q) ||
+        (t.artist ?? "").toLowerCase().includes(q) ||
+        (t.album ?? "").toLowerCase().includes(q))
+      .sort((a, b) => {
+        const rank = (t: Track) =>
+          t.name.toLowerCase().startsWith(q) ? 0
+          : t.name.toLowerCase().includes(q) ? 1
+          : (t.artist ?? "").toLowerCase().startsWith(q) ? 2
+          : (t.artist ?? "").toLowerCase().includes(q) ? 3
+          : 4;
+        return rank(a) - rank(b);
+      });
   }, [tracks, query]);
 
+  // 启动时读取上次播放位置；恢复优先于自动播放第一首
   useEffect(() => {
-    if (!currentId && tracks.length > 0) playTrack(tracks[0].id);
-  }, [tracks]);
+    if (!isTauri()) { setResumeLoaded(true); return; }
+    invoke<ResumeState | null>("get_resume_state")
+      .then((s) => {
+        if (s && typeof s === "object" && typeof (s as ResumeState).path === "string") {
+          resumeRef.current = s as ResumeState;
+        }
+      })
+      .catch(() => {})
+      .finally(() => setResumeLoaded(true));
+  }, []);
+
+  useEffect(() => {
+    if (!currentId && tracks.length > 0 && isTauri() && resumeLoaded) {
+      const resume = resumeRef.current;
+      if (resume) {
+        const resumeTrack = tracks.find((t) => t.key === resume.path);
+        if (resumeTrack) resumePlayback(resumeTrack, resume);
+        else playTrack(tracks[0].id);
+      } else {
+        playTrack(tracks[0].id);
+      }
+    }
+  }, [tracks, resumeLoaded]);
 
   // tracksRef 与 tracks 状态保持同步
   useEffect(() => { tracksRef.current = tracks; }, [tracks]);
+
+  // 当前曲目歌词：嵌入标签优先，否则在线获取（带会话缓存与切歌竞态保护）
+  useEffect(() => {
+    const t = current;
+    if (!t) {
+      setLyricLines(null);
+      setLyricSource(null);
+      setLyricRaw(null);
+      setLyricsLoading(false);
+      return;
+    }
+    if (t.lyrics) {
+      setLyricsLoading(false);
+      setLyricLines(applyKaraokeTiming(parseLyrics(t.lyrics), t.duration));
+      setLyricSource("embedded");
+      setLyricRaw(t.lyrics ?? null);
+      return;
+    }
+    let cancelled = false;
+    setLyricsLoading(true);
+    void fetchOnlineLyric(t).then((res) => {
+      if (cancelled) return;
+      setLyricsLoading(false);
+      if (res) {
+        setLyricLines(res.lines);
+        setLyricSource(res.source);
+        setLyricRaw(res.raw);
+      } else {
+        setLyricLines(null);
+        setLyricSource(null);
+        setLyricRaw(null);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [current?.key, current?.lyrics]);
+
+  // undoStackRef 与 undoStack 保持同步
+  useEffect(() => { undoStackRef.current = undoStack; }, [undoStack]);
 
   useEffect(() => { folderInputRef.current?.setAttribute("webkitdirectory", ""); }, []);
 
@@ -101,6 +177,9 @@ export function MusicPlayer() {
     autoScanned.current = true;
     autoScanFolders();
     loadWatchFolders();
+    // 将持久化的音量与淡入淡出配置同步到 rodio 后端
+    void playerInvoke("player_set_volume", { volume });
+    void playerInvoke("player_set_fade_config", { fadeInMs, crossfadeMs });
   }, []);
 
   // 监听 Rust 后端推送的入库事件，自动将新曲目加入列表（无需手动刷新）
@@ -111,11 +190,8 @@ export function MusicPlayer() {
 
     listen<WatchIngestEvent>("watch-ingest", (event) => {
       const { tracks: rustTracks, errors, folder, initial } = event.payload;
-      // 按文件路径去重，仅入库新增曲目
-      const existing = new Set(tracksRef.current.map((t) => t.key));
-      const fresh = rustTracks
-        .filter((t) => !existing.has(t.path))
-        .map(rustToTrack);
+      // 跨来源去重（磁盘路径 + 浏览器「文件名|大小」），仅入库新增曲目
+      const fresh = filterNewRustTracks(rustTracks, tracksRef.current).map(rustToTrack);
 
       if (fresh.length > 0) {
         setTracks((prev) => {
@@ -140,6 +216,31 @@ export function MusicPlayer() {
     return () => { cancelled = true; unlisten?.(); };
   }, []);
 
+  // 监听 rodio 后端播放进度与结束事件（进度/时长/播放态由后端驱动）
+  useEffect(() => {
+    if (!isTauri()) return;
+    let cancelled = false;
+    const unlisteners: (() => void)[] = [];
+
+    listen<PlayerProgressEvent>("player-progress", (event) => {
+      const p = event.payload;
+      setProgress(p.position);
+      if (p.duration > 0) setDuration(p.duration);
+      setPlaying(p.playing);
+    }).then((fn) => { if (!cancelled) unlisteners.push(fn); else fn(); });
+
+    listen("player-ended", () => handleEndedRef.current()).then((fn) => { if (!cancelled) unlisteners.push(fn); else fn(); });
+
+    listen<string>("player-error", (event) => {
+      showToast(event.payload || "播放失败");
+    }).then((fn) => { if (!cancelled) unlisteners.push(fn); else fn(); });
+
+    return () => { cancelled = true; unlisteners.forEach((fn) => fn()); };
+  }, []);
+
+  // 每次渲染后将最新的 handleEnded 写入 ref，供事件监听调用
+  useEffect(() => { handleEndedRef.current = handleEnded; });
+
   async function autoScanFolders() {
     const folders: string[] = [];
     try {
@@ -157,18 +258,16 @@ export function MusicPlayer() {
     setHistoryFolders(unique);
     if (unique.length === 0) return;
 
-    const existing = new Set(tracks.map((t) => t.key));
+    let currentTracks = tracks;
     const freshList: Track[] = [];
 
     for (const folder of unique) {
       try {
         const raw = await invoke<RustAudioTrack[]>("scan_folder", { path: folder });
-        for (const t of raw) {
-          if (!existing.has(t.path)) {
-            existing.add(t.path);
-            freshList.push(rustToTrack(t));
-          }
-        }
+        // 跨来源去重：路径 + 浏览器「文件名|大小」；跨文件夹累积判重
+        const fresh = filterNewRustTracks(raw, currentTracks);
+        freshList.push(...fresh.map(rustToTrack));
+        currentTracks = [...currentTracks, ...fresh.map(rustToTrack)];
       } catch {}
     }
 
@@ -198,24 +297,55 @@ export function MusicPlayer() {
   }
 
   function handleTracksAdd(raw: RustAudioTrack[]) {
-    const existing = new Set(tracksRef.current.map((t) => t.key));
-    const fresh = raw.filter((t) => !existing.has(t.path)).map(rustToTrack);
+    const fresh = filterNewRustTracks(raw, tracksRef.current).map(rustToTrack);
     if (fresh.length > 0) setTracks((prev) => [...prev, ...fresh]);
   }
 
-  function showToast(msg: string) {
-    setToast(msg);
+  const showToast = useCallback((msg: string, undo?: () => void) => {
+    setToast({ msg, undo });
     window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  /** 登记可撤销操作：undo 闭包捕获操作前的状态快照 */
+  function pushUndo(label: string, undo: () => void) {
+    setUndoStack((prev) => [...prev.slice(-19), { label, undo }]);
   }
+
+  /** 执行最近一次撤销并弹出提示 */
+  function performUndo() {
+    const stack = undoStackRef.current;
+    const last = stack[stack.length - 1];
+    if (!last) return;
+    last.undo();
+    setUndoStack(stack.slice(0, -1));
+    showToast(`已撤销：${last.label}`);
+  }
+
+  /** 统一封装播放命令调用：失败时弹出提示，避免静默失败 */
+  const playerInvoke = useCallback(async (cmd: string, args?: Record<string, unknown>, errMsg?: string) => {
+    try {
+      await invoke(cmd, args);
+    } catch (e: any) {
+      showToast(errMsg ?? (e?.toString?.() ?? `${cmd} 调用失败`));
+    }
+  }, [showToast]);
 
   function playTrack(id: string) {
     const t = tracks.find((x) => x.id === id);
-    if (!t || !audioRef.current) return;
+    if (!t) return;
+    if (!isTauri()) { showToast("播放需要桌面应用"); return; }
     setCurrentId(id);
-    const a = audioRef.current;
-    if (a.src !== t.url) a.src = t.url;
-    void a.play().catch(() => {});
+    setProgress(0);
+    if (t.duration > 0) setDuration(t.duration);
+    // 交由 rodio 后端解码播放（path 即磁盘路径）
+    void playerInvoke("player_play", { path: t.key, start: 0, play: true }, "无法播放该文件");
+    // 播放历史：最新在前，同曲目刷新时间，最多保留 50 条
+    setPlayHistory((prev) => {
+      const next = [{ key: t.key, playedAt: Date.now() }, ...prev.filter((h) => h.key !== t.key)].slice(0, 50);
+      savePlayHistory(next);
+      return next;
+    });
     // 播放统计
     setStats((prev) => {
       const item = prev[t.key] || { count: 0, lastPlayed: 0 };
@@ -224,11 +354,77 @@ export function MusicPlayer() {
       return next;
     });
   }
+  /** 恢复上次播放位置：载入曲目并按保存位置续播（playing=false 时仅载入不播放） */
+  function resumePlayback(t: Track, resume: ResumeState) {
+    // 文件时长已变化（被替换等）时从头播放
+    const start = t.duration > 0 && resume.position >= t.duration - 3 ? 0 : resume.position;
+    setCurrentId(t.id);
+    setProgress(start);
+    if (t.duration > 0) setDuration(t.duration);
+    // 恢复播放不重复计入播放历史/统计
+    void playerInvoke("player_play", { path: t.key, start, play: resume.playing }, "恢复播放失败");
+  }
+
   function togglePlay() {
-    const a = audioRef.current;
-    if (!a || !current) return;
-    if (a.paused) void a.play().catch(() => {});
-    else a.pause();
+    if (!current) return;
+    if (!isTauri()) { showToast("播放需要桌面应用"); return; }
+    if (playing) void playerInvoke("player_pause", undefined, "暂停失败");
+    else void playerInvoke("player_resume", undefined, "恢复播放失败");
+  }
+
+  /** 标签保存后重新读取并就地更新曲库条目 */
+  async function refreshTrackTags(paths: string[]) {
+    for (const p of paths) {
+      try {
+        const r = await invoke<ReadTagResult>("read_tag", { path: p });
+        if (!r) continue;
+        setTracks((prev) => prev.map((t) => {
+          if (t.key !== p) return t;
+          const title = r.title ?? "";
+          const artist = r.artist ?? "";
+          return {
+            ...t,
+            name: artist ? `${artist} - ${title}` : title || t.name,
+            artist: r.artist ?? undefined,
+            album: r.album ?? undefined,
+            cover: r.cover ?? undefined,
+            lyrics: r.lyrics ?? undefined,
+          };
+        }));
+      } catch { /* 单个读取失败忽略 */ }
+    }
+  }
+
+  /** 文件按标签重命名后：更新曲目路径与所有引用该路径的状态 */
+  function handleTrackRenamed(oldPath: string, newPath: string) {
+    setTracks((prev) => prev.map((t) => {
+      if (t.key !== oldPath) return t;
+      const newName = newPath.split(/[/\\]/).pop()?.replace(/\.[^.]+$/, "") ?? t.name;
+      return { ...t, key: newPath, relPath: newPath, url: convertFileSrc(newPath), name: newName };
+    }));
+    setPlaylists((prev) => {
+      const next = prev.map((pl) => ({ ...pl, trackKeys: pl.trackKeys.map((k) => (k === oldPath ? newPath : k)) }));
+      savePlaylists(next);
+      return next;
+    });
+    setQueueKeys((prev) => {
+      const next = prev.map((k) => (k === oldPath ? newPath : k));
+      saveQueueKeys(next);
+      return next;
+    });
+    setPlayHistory((prev) => {
+      const next = prev.map((h) => (h.key === oldPath ? { ...h, key: newPath } : h));
+      savePlayHistory(next);
+      return next;
+    });
+    setStats((prev) => {
+      const next: Record<string, { count: number; lastPlayed: number }> = {};
+      for (const [k, v] of Object.entries(prev)) next[k === oldPath ? newPath : k] = v;
+      saveStats(next);
+      return next;
+    });
+    // 重读新路径标签，刷新名称/封面显示
+    void refreshTrackTags([newPath]);
   }
 
   const activePlaylist = playlists.find((p) => p.id === activePlaylistId);
@@ -238,17 +434,9 @@ export function MusicPlayer() {
   }, [activePlaylist, tracks]);
   const libraryTracks = activePlaylistId ? playlistTracks : tracks;
 
-  // 库内排序 + 搜索过滤
+  // 库内排序（搜索由独立「搜索」页承担，此处仅排序）
   const sortedLibraryTracks = useMemo(() => {
-    let list = [...libraryTracks];
-    if (libQuery.trim()) {
-      const q = libQuery.trim().toLowerCase();
-      list = list.filter((t) =>
-        t.name.toLowerCase().includes(q) ||
-        (t.artist || "").toLowerCase().includes(q) ||
-        (t.album || "").toLowerCase().includes(q)
-      );
-    }
+    const list = [...libraryTracks];
     const { key, asc } = libSort;
     list.sort((a, b) => {
       const va = key === "name" ? a.name : key === "artist" ? (a.artist || "") : key === "album" ? (a.album || "") : a.duration;
@@ -257,7 +445,7 @@ export function MusicPlayer() {
       return asc ? (va as number) - (vb as number) : (vb as number) - (va as number);
     });
     return list;
-  }, [libraryTracks, libQuery, libSort]);
+  }, [libraryTracks, libSort]);
 
   function getActiveTracks(): Track[] {
     if (!activePlaylistId) return tracks;
@@ -270,39 +458,133 @@ export function MusicPlayer() {
   const topPlayed = useMemo(() => {
     return Object.entries(stats).filter(([,s]) => s.count >= 2).sort((a,b) => b[1].count - a[1].count).slice(0,6).map(([k]) => tracks.find(t => t.key === k)).filter((t): t is Track => !!t);
   }, [stats, tracks]);
+  // 最近播放（按历史顺序，最新在前）
+  const recentTracks = useMemo(() => {
+    return playHistory.map((h) => tracks.find((t) => t.key === h.key)).filter((t): t is Track => !!t);
+  }, [playHistory, tracks]);
+
+  /** 随机模式下选下一首：列表多于一首时排除当前曲目，避免立即重复 */
+  function randomNextId(): string {
+    if (activeTracks.length === 0) return "";
+    if (activeTracks.length === 1) return activeTracks[0].id;
+    const candidates = activeTracks.filter((t) => t.id !== currentId);
+    return candidates[Math.floor(Math.random() * candidates.length)].id;
+  }
+
+  /**
+   * 队列游标：续播队列中「当前曲目之后」的下一首。
+   * 当前不在队列时取队首；已是队列末位返回 null（交给正常模式）。
+   * 队列本身不消费，保留为持久列表（与多数播放器的播放队列一致）。
+   */
+  function nextQueueKey(): string | null {
+    if (queueKeys.length === 0) return null;
+    if (!current) return queueKeys[0];
+    const idx = queueKeys.indexOf(current.key);
+    if (idx < 0) return queueKeys[0];
+    return idx + 1 < queueKeys.length ? queueKeys[idx + 1] : null;
+  }
 
   function handleEnded() {
-    if (!currentId || activeTracks.length === 0 || !audioRef.current) return;
-    if (mode === "loop") { audioRef.current.currentTime = 0; void audioRef.current.play().catch(() => {}); return; }
-    if (mode === "random") { playTrack(activeTracks[Math.floor(Math.random() * activeTracks.length)].id); return; }
+    if (!currentId || activeTracks.length === 0) return;
+    // 队列优先：续播队列中的下一首（不消费队列）
+    const nextKey = nextQueueKey();
+    if (nextKey) {
+      const t = tracks.find((x) => x.key === nextKey);
+      if (t) { playTrack(t.id); return; }
+    }
+    // 单曲循环：曲目已播完被移出队列，需重新 append 播放
+    if (mode === "loop") { playTrack(currentId); return; }
+    if (mode === "random") { const id = randomNextId(); if (id) playTrack(id); return; }
     const idx = activeTracks.findIndex((t) => t.id === currentId);
     if (idx < activeTracks.length - 1) playTrack(activeTracks[idx + 1].id);
     else setPlaying(false);
   }
   function next() {
-    // 队列优先
-    if (queueKeys.length > 0) {
-      const [head, ...rest] = queueKeys;
-      setQueueKeys(rest); saveQueueKeys(rest);
-      const t = tracks.find((x) => x.key === head);
+    // 队列优先：续播队列中的下一首（不消费队列）
+    const nextKey = nextQueueKey();
+    if (nextKey) {
+      const t = tracks.find((x) => x.key === nextKey);
       if (t) { playTrack(t.id); return; }
     }
     if (activeTracks.length === 0 || !currentId) return;
     let n: number;
-    if (mode === "random") n = Math.floor(Math.random() * activeTracks.length);
+    if (mode === "random") { const id = randomNextId(); if (id) { playTrack(id); return; } n = 0; }
     else { const idx = activeTracks.findIndex((t) => t.id === currentId); if (idx < 0) { playTrack(activeTracks[0].id); return; } n = (idx + 1) % activeTracks.length; }
     playTrack(activeTracks[n].id);
   }
   function prev() {
     if (activeTracks.length === 0 || !currentId) return;
-    const a = audioRef.current!;
-    if (a.currentTime > 3) { a.currentTime = 0; return; }
+    if (progress > 3) { seek(0); return; }
     const idx = activeTracks.findIndex((t) => t.id === currentId);
     if (idx < 0) { playTrack(activeTracks[0].id); return; }
     playTrack(activeTracks[(idx - 1 + activeTracks.length) % activeTracks.length].id);
   }
-  function seek(v: number) { if (audioRef.current) { audioRef.current.currentTime = v; setProgress(v); } }
-  function changeVolume(v: number) { setVolume(v); if (audioRef.current) audioRef.current.volume = v; }
+  const seek = useCallback((v: number) => {
+    setProgress(v);
+    if (isTauri()) void playerInvoke("player_seek", { pos: v });
+  }, [playerInvoke]);
+  function changeVolume(v: number) {
+    setVolume(v);
+    saveVolume(v);
+    if (isTauri()) void playerInvoke("player_set_volume", { volume: v });
+  }
+
+  /** 调整淡入时长（毫秒）并同步后端 */
+  function changeFadeIn(v: number) {
+    setFadeInMs(v);
+    saveFadeInMs(v);
+    if (isTauri()) void playerInvoke("player_set_fade_config", { fadeInMs: v, crossfadeMs });
+  }
+
+  /** 调整交叉淡化时长（毫秒，0 = 关闭）并同步后端 */
+  function changeCrossfade(v: number) {
+    setCrossfadeMs(v);
+    saveCrossfadeMs(v);
+    if (isTauri()) void playerInvoke("player_set_fade_config", { fadeInMs, crossfadeMs: v });
+  }
+
+  /** 调整歌词字号并持久化 */
+  function changeLyricSize(v: number) {
+    setLyricSize(v);
+    saveLyricSize(v);
+  }
+
+  /**
+   * 手动获取在线歌词（播放页按钮/空态入口）：
+   * 绕过会话缓存强制重新请求；成功覆盖当前显示并提示，失败保持原状并提示。
+   */
+  async function fetchLyricForCurrent() {
+    const t = current;
+    if (!t) return;
+    setLyricsLoading(true);
+    try {
+      const res = await fetchOnlineLyric(t, true);
+      if (res) {
+        setLyricLines(res.lines);
+        setLyricSource(res.source);
+        setLyricRaw(res.raw);
+        showToast(res.source === "kugou" ? "已获取在线歌词（酷狗）" : "已获取在线歌词（网易云）");
+      } else {
+        showToast("未找到在线歌词");
+      }
+    } finally {
+      setLyricsLoading(false);
+    }
+  }
+
+  /** 把当前在线歌词写回音频文件的嵌入歌词标签 */
+  async function saveLyricToTag() {
+    const t = current;
+    if (!t || !lyricRaw) return;
+    try {
+      await invoke("write_tag", { path: t.key, request: { lyrics: lyricRaw } });
+      showToast("已保存到歌曲标签");
+      setLyricSource("embedded");
+      await refreshTrackTags([t.key]);
+    } catch (e: any) {
+      showToast(e?.toString?.() ?? "保存到标签失败");
+    }
+  }
 
   function handleFiles(files: FileList | null) {
     if (!files) return;
@@ -330,8 +612,8 @@ export function MusicPlayer() {
       const folder = await open({ directory: true, multiple: false, title: "选择音乐文件夹" });
       if (!folder || typeof folder !== "string") return;
       const raw = await invoke<RustAudioTrack[]>("scan_folder", { path: folder });
-      const existing = new Set(tracks.map((t) => t.key));
-      const fresh = raw.filter((t) => !existing.has(t.path)).map(rustToTrack);
+      // 跨来源去重（路径 + 浏览器「文件名|大小」）
+      const fresh = filterNewRustTracks(raw, tracks).map(rustToTrack);
       if (fresh.length === 0) { showToast("这些歌曲已在列表中"); return; }
       setTracks((prev) => [...prev, ...fresh]);
       showToast(`已扫描到 ${fresh.length} 首歌曲`);
@@ -345,18 +627,69 @@ export function MusicPlayer() {
     } catch (e: any) { showToast(e?.toString?.() ?? "扫描失败"); }
   }
 
-  function removeTrack(id: string) {
-    const t = tracks.find((x) => x.id === id);
-    if (t) URL.revokeObjectURL(t.url);
-    const nextList = tracks.filter((x) => x.id !== id);
+  /** 批量删除曲目（可撤销）；若含当前曲目则自动切歌/停止 */
+  function removeTracks(ids: string[], label = "恢复删除的歌曲") {
+    const removed = tracks.filter((t) => ids.includes(t.id));
+    if (removed.length === 0) return;
+    // 函数式恢复：被删曲目插回头部，期间新增的曲目保留
+    pushUndo(label, () => setTracks((prev) => [...removed, ...prev.filter((t) => !removed.some((r) => r.id === t.id))]));
+    // 注意：不在此处 revokeObjectURL —— 撤销会恢复曲目，提前 revoke 会导致
+    // 浏览器模式下恢复后的曲目无法播放/显示封面（objectURL 已失效）。
+    // 浏览器模式仅用于开发预览，objectURL 由页面生命周期兜底释放。
+    const nextList = tracks.filter((t) => !ids.includes(t.id));
     setTracks(nextList);
-    if (id === currentId) {
-      if (nextList.length === 0) { setCurrentId(null); setPlaying(false); setProgress(0); setDuration(0); const a = audioRef.current; if (a) { a.pause(); a.removeAttribute("src"); } }
-      else { const idx = tracks.findIndex((x) => x.id === id); playTrack(nextList[Math.min(idx, nextList.length - 1)].id); }
+    if (currentId && ids.includes(currentId)) {
+      if (nextList.length === 0) {
+        setCurrentId(null); setPlaying(false); setProgress(0); setDuration(0);
+        if (isTauri()) void playerInvoke("player_stop");
+      } else {
+        // 播放原位置之后第一个仍存在的曲目，否则回退到之前最后一首（避免跳歌）
+        const idx = tracks.findIndex((x) => x.id === currentId);
+        const after = tracks.slice(idx + 1).find((t) => !ids.includes(t.id));
+        const before = [...tracks.slice(0, idx)].reverse().find((t) => !ids.includes(t.id));
+        const nextTrack = after ?? before;
+        if (nextTrack) playTrack(nextTrack.id);
+      }
     }
   }
-  function toggleShuffle() { setMode((m) => (m === "random" ? "order" : "random")); }
-  function toggleRepeat() { setMode((m) => (m === "loop" ? "order" : "loop")); }
+  function removeTrack(id: string) {
+    const t = tracks.find((x) => x.id === id);
+    removeTracks([id], t ? `恢复「${t.name}」` : "恢复删除的歌曲");
+  }
+
+  /** 删除重复歌曲：当前作用域（全部曲库或当前播放列表）按 艺术家+标题 去重，保留首次出现 */
+  function dedupeTracks() {
+    if (activePlaylistId) {
+      const pl = playlists.find((p) => p.id === activePlaylistId);
+      if (!pl) return;
+      const seen = new Set<string>();
+      const kept: string[] = [];
+      for (const k of pl.trackKeys) {
+        const t = tracks.find((x) => x.key === k);
+        const id = dedupeIdentity(t ?? { name: k, artist: undefined });
+        if (!seen.has(id)) { seen.add(id); kept.push(k); }
+      }
+      const removedCount = pl.trackKeys.length - kept.length;
+      if (removedCount === 0) { showToast("没有重复歌曲"); return; }
+      // 函数式恢复：被去重的 key 插回，期间新增的 key 保留
+      pushUndo(`恢复播放列表「${pl.name}」`, () => setPlaylists((prev) => prev.map((p) => p.id !== pl.id ? p : { ...p, trackKeys: [...pl.trackKeys, ...p.trackKeys.filter((k) => !pl.trackKeys.includes(k))] })));
+      updatePlaylists(playlists.map((p) => (p.id === pl.id ? { ...p, trackKeys: kept } : p)));
+      showToast(`已删除 ${removedCount} 首重复歌曲`, performUndo);
+    } else {
+      const seen = new Set<string>();
+      const removeIds: string[] = [];
+      for (const t of tracks) {
+        const id = dedupeIdentity(t);
+        if (seen.has(id)) removeIds.push(t.id);
+        else seen.add(id);
+      }
+      if (removeIds.length === 0) { showToast("没有重复歌曲"); return; }
+      removeTracks(removeIds, "恢复删除的重复歌曲");
+      showToast(`已删除 ${removeIds.length} 首重复歌曲`, performUndo);
+    }
+  }
+  function toggleShuffle() { setMode((m) => { const n: PlayMode = m === "random" ? "order" : "random"; savePlayMode(n); return n; }); }
+  function toggleRepeat() { setMode((m) => { const n: PlayMode = m === "loop" ? "order" : "loop"; savePlayMode(n); return n; }); }
 
   function addToQueue(key: string) {
     if (queueKeys.includes(key)) { showToast("已在队列中"); return; }
@@ -365,13 +698,112 @@ export function MusicPlayer() {
     showToast("已添加到队列");
   }
 
+  /**
+   * 设为下一首播放：当前曲目在队列中时插入到其后，否则插入队首。
+   * 队列保留不消费，播放时由 nextQueueKey 顺序续播。
+   */
+  function playNext(key: string) {
+    const filtered = queueKeys.filter((k) => k !== key);
+    const curIdx = current ? filtered.indexOf(current.key) : -1;
+    const next = curIdx >= 0
+      ? [...filtered.slice(0, curIdx + 1), key, ...filtered.slice(curIdx + 1)]
+      : [key, ...filtered];
+    setQueueKeys(next); saveQueueKeys(next);
+    showToast("已设为下一首播放");
+  }
+
+  /** 移除队列项（可撤销） */
+  function removeQueueItem(idx: number) {
+    const keys = [...queueKeys];
+    const [removed] = keys.splice(idx, 1);
+    if (!removed) return;
+    pushUndo("恢复队列项", () => {
+      setQueueKeys((prev) => {
+        const n = [...prev]; n.splice(Math.min(idx, n.length), 0, removed);
+        saveQueueKeys(n);
+        return n;
+      });
+    });
+    setQueueKeys(keys); saveQueueKeys(keys);
+  }
+
+  /** 清空队列（可撤销） */
+  function clearQueue() {
+    if (queueKeys.length === 0) return;
+    const cleared = queueKeys;
+    pushUndo("恢复清空的队列", () => {
+      setQueueKeys((prev) => {
+        const restored = [...cleared, ...prev.filter((k) => !cleared.includes(k))];
+        saveQueueKeys(restored);
+        return restored;
+      });
+    });
+    setQueueKeys([]); saveQueueKeys([]);
+    showToast("已清空队列", performUndo);
+  }
+
+  /** 清除播放历史（带确认，不可撤销） */
+  function clearPlayHistory() {
+    if (playHistory.length === 0) { showToast("暂无播放历史"); return; }
+    if (!window.confirm("确定清除全部播放历史？此操作不可撤销。")) return;
+    setPlayHistory([]); savePlayHistory([]);
+    showToast("已清除播放历史");
+  }
+
+  /** 清除播放统计（带确认，不可撤销） */
+  function clearStats() {
+    if (Object.keys(stats).length === 0) { showToast("暂无播放统计"); return; }
+    if (!window.confirm("确定清除全部播放统计？此操作不可撤销。")) return;
+    setStats({}); saveStats({});
+    showToast("已清除播放统计");
+  }
+
+  /** 设置页清空队列：队列为空时给出反馈 */
+  function clearQueueFromSettings() {
+    if (queueKeys.length === 0) { showToast("队列已为空"); return; }
+    clearQueue();
+  }
+
+  /** 直接播放队列中的某首：保留在队列中，仅切换播放（列表高亮当前曲目） */
+  function playFromQueue(key: string) {
+    const t = tracks.find((x) => x.key === key);
+    if (t) playTrack(t.id);
+  }
+
   function updatePlaylists(next: Playlist[]) { setPlaylists(next); savePlaylists(next); }
   function createPlaylist(name: string) {
     updatePlaylists([...playlists, { id: crypto.randomUUID(), name: name.trim() || "新播放列表", trackKeys: [], createdAt: Date.now() }]);
   }
-  function deletePlaylist(id: string) { if (activePlaylistId === id) setActivePlaylistId(null); updatePlaylists(playlists.filter((p) => p.id !== id)); }
+  function deletePlaylist(id: string) {
+    const pl = playlists.find((p) => p.id === id);
+    if (!pl) return;
+    pushUndo(`恢复播放列表「${pl.name}」`, () => {
+      // 函数式恢复：被删列表追加回末尾，期间新建的列表保留；若删除时正选中则恢复选中
+      setPlaylists((prev) => [...prev, pl]);
+      if (activePlaylistId === id) setActivePlaylistId(id);
+    });
+    if (activePlaylistId === id) setActivePlaylistId(null);
+    updatePlaylists(playlists.filter((p) => p.id !== id));
+    showToast(`已删除播放列表「${pl.name}」`, performUndo);
+  }
   function renamePlaylist(id: string, name: string) { updatePlaylists(playlists.map((p) => (p.id === id ? { ...p, name: name.trim() || p.name } : p))); setRenamingId(null); }
-  function removeFromPlaylist(playlistId: string, trackKey: string) { updatePlaylists(playlists.map((p) => (p.id !== playlistId ? p : { ...p, trackKeys: p.trackKeys.filter((k) => k !== trackKey) }))); }
+  function removeFromPlaylist(playlistId: string, trackKey: string) {
+    const pl = playlists.find((p) => p.id === playlistId);
+    if (!pl) return;
+    const origIdx = pl.trackKeys.indexOf(trackKey);
+    // 函数式恢复：key 插回原位置，期间新增的 key 保留
+    pushUndo(`恢复「${pl.name}」中的歌曲`, () => {
+      setPlaylists((prev) => prev.map((p) => {
+        if (p.id !== playlistId) return p;
+        const keys = [...p.trackKeys];
+        if (keys.includes(trackKey)) return p;
+        keys.splice(Math.min(origIdx, keys.length), 0, trackKey);
+        return { ...p, trackKeys: keys };
+      }));
+    });
+    updatePlaylists(playlists.map((p) => (p.id !== playlistId ? p : { ...p, trackKeys: p.trackKeys.filter((k) => k !== trackKey) })));
+    showToast("已从列表移除", performUndo);
+  }
   function moveTrackInPlaylist(playlistId: string, fromIdx: number, toIdx: number) {
     updatePlaylists(playlists.map((p) => {
       if (p.id !== playlistId) return p;
@@ -385,54 +817,63 @@ export function MusicPlayer() {
   }
 
   const hue = current ? hashHue(current.name) : 210;
-  const progPct = duration > 0 ? Math.min(100, (progress / duration) * 100) : 0;
-  const volPct = Math.round(volume * 100);
+
+  // 全局键盘快捷键：空格播放/暂停，←/→ 快进/快退
+  // 不传依赖数组，每次渲染都绑定最新闭包；输入框/可编辑区域不拦截
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
+      if (e.code === "Space") {
+        e.preventDefault();
+        if (current) togglePlay();
+      } else if (e.key === "Escape" && queueOpen) {
+        // 队列面板打开时 Esc 关闭（输入框内不拦截，见上方 tag 判断）
+        setQueueOpen(false);
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        if (current) seek(Math.max(0, progress - 5));
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        if (current) seek(Math.min(progress + 5, duration > 0 ? duration : progress + 5));
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
 
   return (
     <div className="sp-app" style={{ background: `linear-gradient(180deg, hsl(${hue} 38% 30%) 0%, hsl(${hue} 30% 16%) 34%, #121212 68%)` }}>
-      <audio ref={audioRef} onLoadedMetadata={() => setDuration(audioRef.current?.duration ?? 0)}
-        onTimeUpdate={() => setProgress(audioRef.current?.currentTime ?? 0)} onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)} onEnded={handleEnded} />
       <TitleBar />
       <div className="sp-main">
-        <aside className="sp-sidebar">
-          <div className="sp-logo">{IconLogo}<span className="sp-logo-text">Local Music</span></div>
-          <nav className="sp-nav">
-            <button className={"sp-nav-item" + (activePage === "home" ? " active" : "")} onClick={() => { setActivePage("home"); setQuery(""); }} title="首页">{IconHome} 首页</button>
-            <button className={"sp-nav-item" + (activePage === "search" ? " active" : "")} onClick={() => { setActivePage("search"); setQuery(""); }} title="搜索歌曲">{IconSearch} 搜索</button>
-            <button className={"sp-nav-item" + (activePage === "library" ? " active" : "")} onClick={() => { setActivePage("library"); setQuery(""); }} title="你的音乐">{IconLibrary} 你的音乐</button>
-            <button className={"sp-nav-item" + (activePage === "settings" ? " active" : "")} onClick={() => { setActivePage("settings"); setQuery(""); }} title="设置">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-              </svg>
-              设置
-            </button>
-          </nav>
-          <div className="sp-lib">
-            <div className="sp-lib-head"><span>播放列表</span>
-              <button className="sp-lib-add" title="新建播放列表" onClick={() => { const name = window.prompt("播放列表名称：")?.trim(); if (name) createPlaylist(name); }}>{IconPlus}</button>
-            </div>
-            <button className={"sp-lib-item" + (!activePlaylistId ? " active" : "")} onClick={() => setActivePlaylistId(null)}>
-              <span className="sp-lib-icon">{IconNote}</span><span className="sp-lib-label">本地歌曲</span><span className="sp-lib-count">{tracks.length}</span>
-            </button>
-            {playlists.map((pl) => (
-              <div key={pl.id} className="sp-lib-item-wrap" onDoubleClick={() => { setRenamingId(pl.id); setNewName(pl.name); }}>
-                {renamingId === pl.id ? (
-                  <input className="sp-lib-rename-input" autoFocus value={newName} onChange={(e) => setNewName(e.target.value)} onBlur={() => renamePlaylist(pl.id, newName)} onKeyDown={(e) => { if (e.key === "Enter") renamePlaylist(pl.id, newName); if (e.key === "Escape") setRenamingId(null); }} />
-                ) : (
-                  <button className={"sp-lib-item" + (pl.id === activePlaylistId ? " active" : "")} onClick={() => { setActivePlaylistId(pl.id); toFrontPlaylist(pl.id); }}>
-                    <span className="sp-lib-icon">{IconNote}</span><span className="sp-lib-label">{pl.name}</span><span className="sp-lib-count">{pl.trackKeys.length}</span>
-                    <button className="sp-lib-item-del" title="删除播放列表" onClick={(e) => { e.stopPropagation(); if (window.confirm(`确定删除「${pl.name}」？`)) deletePlaylist(pl.id); }}>✕</button>
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-          <input ref={fileInputRef} type="file" accept="audio/*" multiple hidden onChange={(e) => { handleFiles(e.target.files); e.target.value = ""; }} />
-          <input ref={folderInputRef} type="file" multiple hidden onChange={(e) => { handleBrowserFolder(e.target.files); e.target.value = ""; }} />
-        </aside>
-
+        <Sidebar
+          activePage={activePage}
+          playlists={playlists}
+          activePlaylistId={activePlaylistId}
+          renamingId={renamingId}
+          newName={newName}
+          trackCount={tracks.length}
+          recentActive={activePage === "library" && libraryView === "history"}
+          onNavigate={(page) => {
+            setActivePage(page); setQuery("");
+            // 「你的音乐」与「最近播放」独立导航：从最近播放切回时回到全部视图
+            if (page === "library" && libraryView === "history") {
+              setLibraryView("all"); setSelectedGroup(null);
+            }
+          }}
+          onSelectPlaylist={setActivePlaylistId}
+          onCreatePlaylist={createPlaylist}
+          onRenamePlaylist={renamePlaylist}
+          onDeletePlaylist={deletePlaylist}
+          onToFront={toFrontPlaylist}
+          onStartRename={(id, name) => { setRenamingId(id); setNewName(name); }}
+          onNewNameChange={setNewName}
+          onCancelRename={() => setRenamingId(null)}
+          onOpenRecent={() => { setActivePage("library"); setLibraryView("history"); setSelectedGroup(null); }}
+        />
+        <input ref={fileInputRef} type="file" accept="audio/*" multiple hidden onChange={(e) => { handleFiles(e.target.files); e.target.value = ""; }} />
+        <input ref={folderInputRef} type="file" multiple hidden onChange={(e) => { handleBrowserFolder(e.target.files); e.target.value = ""; }} />
         <main className="sp-content">
           <header className="sp-topbar">
             {selectedGroup ? (
@@ -447,78 +888,35 @@ export function MusicPlayer() {
           </header>
 
           {/* ---------- 首页 ---------- */}
-          {activePage === "home" && (<>
-            <section className="sp-hero">
-              <div className={"sp-hero-cover" + (current && playing ? " pulse" : "")} style={{ background: !current?.cover ? current ? `linear-gradient(135deg, hsl(${hue} 72% 55%), hsl(${hue + 45} 72% 40%))` : "linear-gradient(135deg, #3a3f52, #232636)" : "#1f1f1f" }}>
-                {current?.cover ? <img className="sp-cover-img" src={current.cover} alt="" /> : IconNote}
-              </div>
-              <div className="sp-hero-info">
-                <span className="sp-hero-eyebrow">{current ? (playing ? "正在播放" : "已暂停") : "本地播放列表"}</span>
-                <h1 className="sp-hero-title" title={current?.name ?? ""}>{current?.name ?? "开始聆听"}</h1>
-                <p className="sp-hero-meta">{current ? `本地文件 · ${tracks.length} 首歌曲` : `已导入 ${tracks.length} 首歌曲`}</p>
-                <div className="sp-hero-actions"><button className="sp-play-btn" disabled={!current} onClick={togglePlay} title={playing ? "暂停" : "播放"}>{playing ? IconPauseSm : IconPlaySm}</button></div>
-              </div>
-            </section>
-            {tracks.length > 0 && (<>
-              <h2 className="sp-section-title">最近添加</h2>
-              <div className="sp-grid">
-                {tracks.slice(-8).reverse().map((t) => (
-                  <div key={t.id} className="sp-card" onClick={() => playTrack(t.id)}>
-                    <div className="sp-card-cover" style={{ background: t.cover ? "#1f1f1f" : `linear-gradient(135deg, hsl(${hashHue(t.name)} 70% 50%), hsl(${hashHue(t.name) + 45} 70% 36%))` }}>
-                      {t.cover ? <img className="sp-cover-img" src={t.cover} alt="" /> : IconNote}
-                      <span className="sp-card-play">{t.id === currentId && playing ? IconPauseSm : IconPlaySm}</span>
-                    </div>
-                    <div className="sp-card-name" title={t.relPath || t.name}>{t.name}</div>
-                    <div className="sp-card-meta">{t.artist ?? "本地文件"}</div>
-                  </div>
-                ))}
-              </div>
-            </>)}
-            {topPlayed.length > 0 && (<>
-              <h2 className="sp-section-title">最常播放</h2>
-              <div className="sp-grid">
-                {topPlayed.map((t) => (
-                  <div key={t.id} className="sp-card" onClick={() => playTrack(t.id)}>
-                    <div className="sp-card-cover" style={{ background: t.cover ? "#1f1f1f" : `linear-gradient(135deg, hsl(${hashHue(t.name)} 70% 50%), hsl(${hashHue(t.name) + 45} 70% 36%))` }}>
-                      {t.cover ? <img className="sp-cover-img" src={t.cover} alt="" /> : IconNote}
-                      <span className="sp-card-play">{t.id === currentId && playing ? IconPauseSm : IconPlaySm}</span>
-                    </div>
-                    <div className="sp-card-name" title={t.relPath || t.name}>{t.name}</div>
-                    <div className="sp-card-meta">{stats[t.key]?.count ?? 0} 次播放</div>
-                  </div>
-                ))}
-              </div>
-            </>)}
-            {tracks.length === 0 && (
-              <div className="sp-page-empty">
-                <div className="sp-empty-icon">{IconNote}</div>
-                <p style={{ color: "#fff", margin: "14px 0 6px", fontSize: 16, fontWeight: 700 }}>还没有歌曲</p>
-                <span style={{ color: "#b3b3b3", fontSize: 13 }}>前往「你的音乐」页面导入本地音频文件</span>
-                <button className="sp-empty-btn" style={{ marginTop: 16 }} onClick={() => setActivePage("library")}>{IconLibrary} 去导入音乐</button>
-              </div>
-            )}
-          </>)}
+          {activePage === "home" && (
+            <HomeView
+              tracks={tracks}
+              current={current}
+              playing={playing}
+              hue={hue}
+              topPlayed={topPlayed}
+              stats={stats}
+              onPlay={playTrack}
+              onTogglePlay={togglePlay}
+              onPrev={prev}
+              onNext={next}
+              onGoLibrary={() => setActivePage("library")}
+            />
+          )}
 
           {/* ---------- 搜索 ---------- */}
-          {activePage === "search" && (<>
-            <div className="sp-search-page"><div className="sp-search-big">{IconSearch}<input autoFocus type="text" placeholder="搜索本地歌曲" value={query} onChange={(e) => setQuery(e.target.value)} />{query && <button className="sp-search-clear" onClick={() => setQuery("")}>✕</button>}</div></div>
-            {query && (
-              <div className="sp-search-results">
-                <div className="sp-table-head"><span className="sp-col-idx">#</span><span className="sp-col-title">标题</span><span className="sp-col-dur">时长</span><span className="sp-col-del" /></div>
-                <div className="sp-tracklist">
-                  {filtered.length === 0 && <div className="sp-empty" style={{ minHeight: 160 }}><p>没有找到与「{query}」匹配的歌曲</p></div>}
-                  {filtered.map((t, i) => (<div key={t.id} className={"sp-track" + (t.id === currentId ? " active" : "")} onClick={() => playTrack(t.id)}>
-                    <span className="sp-col-idx">{t.id === currentId ? IconBars : <><span className="sp-track-num">{i + 1}</span><span className="sp-track-hover-play">{IconPlaySm}</span></>}</span>
-                    <span className="sp-col-title"><span className="sp-track-art" style={{ background: t.cover ? "#1f1f1f" : `linear-gradient(135deg, hsl(${hashHue(t.name)} 70% 50%), hsl(${hashHue(t.name) + 45} 70% 36%))` }}>{t.cover ? <img className="sp-cover-img" src={t.cover} alt="" /> : IconNote}</span>
-                      <span className="sp-track-name" title={t.relPath || t.name}>{t.name}</span></span>
-                    <span className="sp-col-dur">{formatTime(t.duration)}</span>
-                    <span className="sp-col-del"><button className="sp-queue-add" title="添加到队列" onClick={(e) => { e.stopPropagation(); addToQueue(t.key); }}>+</button><button className="sp-del-btn" title="删除" onClick={(e) => { e.stopPropagation(); removeTrack(t.id); }}>{IconTrash}</button></span>
-                  </div>))}
-                </div>
-              </div>
-            )}
-            {!query && <div className="sp-page-empty" style={{ justifyContent: "flex-start", paddingTop: 60 }}><p style={{ color: "#b3b3b3", fontSize: 14 }}>输入歌曲名称开始搜索</p></div>}
-          </>)}
+          {activePage === "search" && (
+            <SearchView
+              query={query}
+              filtered={filtered}
+              currentId={currentId}
+              onQueryChange={setQuery}
+              onPlay={playTrack}
+              onAddToQueue={addToQueue}
+              onPlayNext={playNext}
+              onRemoveTrack={removeTrack}
+            />
+          )}
 
           {/* ---------- 设置 ---------- */}
           {activePage === "settings" && (
@@ -527,243 +925,158 @@ export function MusicPlayer() {
               historyFolders={historyFolders}
               tracks={tracks}
               lyricSize={lyricSize}
+              mode={mode}
+              fadeInMs={fadeInMs}
+              crossfadeMs={crossfadeMs}
+              onModeChange={(m) => { setMode(m); savePlayMode(m); }}
+              onFadeInChange={changeFadeIn}
+              onCrossfadeChange={changeCrossfade}
+              onClearHistory={clearPlayHistory}
+              onClearStats={clearStats}
+              onClearQueue={clearQueueFromSettings}
               onWatchFoldersChange={setWatchFolders}
               onHistoryFoldersChange={setHistoryFolders}
               onTracksAdd={handleTracksAdd}
-              onLyricSizeChange={setLyricSize}
+              onLyricSizeChange={changeLyricSize}
               onToast={showToast}
             />
           )}
 
           {/* ---------- 你的音乐 ---------- */}
           {activePage === "library" && (
-            <section className="sp-library">
-              {!selectedGroup && (
-              <>
-              {/* ── 精简头部：仅搜索 + 核心操作 ── */}
-              <div className="sp-lib-header">
-                <div className="sp-lib-search">
-                  {IconSearch}
-                  <input type="text" placeholder="搜索歌曲、艺术家、专辑..." value={libQuery} onChange={(e) => setLibQuery(e.target.value)} />
-                  {libQuery && <button className="sp-lib-search-clear" onClick={() => setLibQuery("")}>✕</button>}
-                </div>
-                <div className="sp-lib-actions">
-                  <button className="sp-add-btn" onClick={() => fileInputRef.current?.click()}>{IconPlus} 添加</button>
-                  <button className="sp-folder-btn" onClick={() => { isTauri() ? handleTauriFolder() : folderInputRef.current?.click(); }}>{IconFolder} 扫描</button>
-                </div>
-              </div>
-
-              {/* ── 可折叠面板 ── */}
-              {queueKeys.length > 0 && (
-                <div className="sp-lib-section">
-                  <div className="sp-lib-section-head" onClick={() => setQueueExpanded(!queueExpanded)}>
-                    <span className={"sp-lib-section-arrow" + (queueExpanded ? " open" : "")}>▶</span>
-                    待播队列 <span className="sp-lib-section-badge">{queueKeys.length}</span>
-                  </div>
-                  {queueExpanded && (
-                    <div className="sp-lib-section-body">
-                      {queueTracks.map((t, i) => (
-                        <div key={t.id} className="sp-queue-item" style={{margin:0,borderRadius:4,padding:"3px 8px"}}>
-                          <span className="sp-queue-idx">{i + 1}</span>
-                          <span className="sp-queue-name" title={t.relPath || t.name}>{t.name}</span>
-                          <button className="sp-del-btn" style={{opacity:1,width:22,height:22}} onClick={() => { const n = [...queueKeys]; n.splice(i,1); setQueueKeys(n); saveQueueKeys(n); }}>{IconTrash}</button>
-                        </div>
-                      ))}
-                      <button className="sp-outline-btn" style={{fontSize:10,padding:"3px 10px",marginTop:6}} onClick={() => { setQueueKeys([]); saveQueueKeys([]); }}>清空队列</button>
-                    </div>
-                  )}
-                </div>
-              )}
-              </>)}
-              {/* ── 视图选项卡 ── */}
-              {!selectedGroup && (
-              <div className="sp-view-tabs">
-                {([["all","全部"],["artists","艺术家"],["albums","专辑"],["folders","文件夹"]] as [typeof libraryView, string][]).map(([v, label]) => (
-                  <button key={v} className={"sp-view-tab" + (libraryView === v ? " active" : "")} onClick={() => { setLibraryView(v); setSelectedGroup(null); }}>
-                    {label}
-                    <span className="sp-view-tab-badge">
-                      {v==="all"?tracks.length:v==="artists"?new Set(tracks.map(t=>t.artist||"未知")).size:v==="albums"?new Set(tracks.map(t=>t.album||"未知")).size:new Set(tracks.map(t=>t.relPath?.split(/[/\\]/).slice(0,-1).join('/')||'/')).size}
-                    </span>
-                  </button>
-                ))}
-              </div>
-              )}
-
-              {/* ── 曲目列表 ── */}
-              {libraryView === "all" && !selectedGroup && (
-                tracks.length === 0 ? (
-                  <div className="sp-page-empty">
-                    <div className="sp-empty-icon">{IconNote}</div>
-                    <p style={{color:"#fff",margin:"14px 0 6px",fontSize:16,fontWeight:700}}>还没有歌曲</p>
-                    <span style={{color:"#b3b3b3",fontSize:13}}>扫描文件夹或选择音乐文件导入</span>
-                    <div className="sp-empty-actions">
-                      <button className="sp-empty-btn" onClick={() => { isTauri() ? handleTauriFolder() : folderInputRef.current?.click(); }}>{IconFolder} 扫描文件夹</button>
-                      <button className="sp-empty-btn ghost" onClick={() => fileInputRef.current?.click()}>{IconPlus} 添加音乐</button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="sp-table" style={{padding:0}}>
-                    {activePlaylist && (
-                      <div className="sp-pl-header" style={{padding:"6px 0 10px"}}>
-                        <span className="sp-pl-name">{activePlaylist.name}</span>
-                        <span className="sp-pl-count">{playlistTracks.length} 首</span>
-                        {playlistTracks.length===0 && <span className="sp-pl-hint">从下方歌曲添加到列表</span>}
-                      </div>
-                    )}
-                    <div className="sp-table-head">
-                      <span className="sp-col-idx">#</span>
-                      <span className={"sp-col-sortable" + (libSort.key==="name"?" sp-sort-ind active":"")} onClick={() => handleSort("name")}>标题
-                        {libSort.key==="name" && <span className={"sp-sort-ind active"}>{libSort.asc ? "▲" : "▼"}</span>}
-                        {libSort.key!=="name" && <span className="sp-sort-ind">▲</span>}
-                      </span>
-                      <span className={"sp-col-sortable" + (libSort.key==="artist"?" sp-sort-ind active":"")} onClick={() => handleSort("artist")}>艺术家
-                        {libSort.key==="artist" && <span className={"sp-sort-ind active"}>{libSort.asc ? "▲" : "▼"}</span>}
-                        {libSort.key!=="artist" && <span className="sp-sort-ind">▲</span>}
-                      </span>
-                      <span className={"sp-col-sortable" + (libSort.key==="album"?" sp-sort-ind active":"")} onClick={() => handleSort("album")}>专辑
-                        {libSort.key==="album" && <span className={"sp-sort-ind active"}>{libSort.asc ? "▲" : "▼"}</span>}
-                        {libSort.key!=="album" && <span className="sp-sort-ind">▲</span>}
-                      </span>
-                      <span className={"sp-col-sortable sp-col-dur" + (libSort.key==="duration"?" sp-sort-ind active":"")} onClick={() => handleSort("duration")}>时长
-                        {libSort.key==="duration" && <span className={"sp-sort-ind active"}>{libSort.asc ? "▲" : "▼"}</span>}
-                        {libSort.key!=="duration" && <span className="sp-sort-ind">▲</span>}
-                      </span>
-                      {activePlaylist && <span className="sp-col-sort" />}
-                      <span className="sp-col-del" />
-                    </div>
-                    <div className="sp-tracklist" style={{padding:"4px 0 20px"}}>
-                      {activePlaylist && playlistTracks.length===0 && tracks.length>0 && (
-                        <div className="sp-empty" style={{minHeight:100,padding:20}}>
-                          <p style={{fontSize:14}}>此列表暂无歌曲</p>
-                          <span style={{fontSize:12}}>点击 + 添加到当前列表</span>
-                        </div>
-                      )}
-                      {sortedLibraryTracks.map((t, i) => (
-                        <div key={t.id} className={"sp-track" + (t.id===currentId?" active":"")} onClick={() => playTrack(t.id)}>
-                          <span className="sp-col-idx">
-                            {t.id===currentId ? IconBars : <><span className="sp-track-num">{i+1}</span><span className="sp-track-hover-play">{IconPlaySm}</span></>}
-                          </span>
-                          <span className="sp-col-title">
-                            <span className="sp-track-art" style={{background:t.cover?"#1f1f1f":`linear-gradient(135deg,hsl(${hashHue(t.name)} 70% 50%),hsl(${hashHue(t.name)+45} 70% 36%))`}}>
-                              {t.cover ? <img className="sp-cover-img" src={t.cover} alt="" /> : IconNote}
-                            </span>
-                            <span className="sp-track-name" title={t.relPath||t.name}>{t.name}</span>
-                          </span>
-                          <span className="sp-col-artist" title={t.artist||"未知艺术家"}>{t.artist||"未知艺术家"}</span>
-                          <span className="sp-col-album" title={t.album||"未知专辑"}>{(t.album||"未知专辑")}</span>
-                          <span className="sp-col-dur">{formatTime(t.duration)}</span>
-                          {activePlaylist && (
-                            <span className="sp-col-sort">
-                              <button className="sp-sort-btn" title="上移" disabled={i===0} onClick={(e)=>{e.stopPropagation();moveTrackInPlaylist(activePlaylist.id,i,i-1);}}>▲</button>
-                              <button className="sp-sort-btn" title="下移" disabled={i===playlistTracks.length-1} onClick={(e)=>{e.stopPropagation();moveTrackInPlaylist(activePlaylist.id,i,i+1);}}>▼</button>
-                            </span>
-                          )}
-                          <span className="sp-col-del">
-                            {activePlaylist ? (
-                              <><button className="sp-queue-add" title="添加到队列" onClick={(e)=>{e.stopPropagation();addToQueue(t.key);}}>+</button>
-                              <button className="sp-del-btn" style={{opacity:1}} title="移出列表" onClick={(e)=>{e.stopPropagation();removeFromPlaylist(activePlaylist.id,t.key);}}>{IconTrash}</button></>
-                            ) : (
-                              <><button className="sp-queue-add" title="添加到队列" onClick={(e)=>{e.stopPropagation();addToQueue(t.key);}}>+</button>
-                              <button className="sp-del-btn" title="删除" onClick={(e)=>{e.stopPropagation();removeTrack(t.id);}}>{IconTrash}</button></>
-                            )}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )
-              )}
-              {libraryView !== "all" && !selectedGroup && <ArtistsAlbumsView view={libraryView} tracks={tracks} onSelect={(view, key) => { setSelectedGroup(key); setLibraryView(view); }} />}
-              {selectedGroup && libraryView === "artists" && (
-                <ArtistDetail
-                  artistName={selectedGroup}
-                  tracks={tracks.filter((t) => (t.artist || "未知艺术家") === selectedGroup)}
-                  currentId={currentId}
-                  onPlay={playTrack}
-                  removeTrack={removeTrack}
-                  addToQueue={addToQueue}
-                  onShuffle={toggleShuffle}
-                />
-              )}
-              {selectedGroup && libraryView === "albums" && (
-                <AlbumDetail
-                  albumName={selectedGroup}
-                  tracks={tracks.filter((t) => (t.album || "未知专辑") === selectedGroup)}
-                  currentId={currentId}
-                  onPlay={playTrack}
-                  removeTrack={removeTrack}
-                  addToQueue={addToQueue}
-                  onShuffle={toggleShuffle}
-                />
-              )}
-            </section>
+            <LibraryView
+              tracks={tracks}
+              currentId={currentId}
+              activePlaylist={activePlaylist}
+              playlists={playlists}
+              activePlaylistId={activePlaylistId}
+              playlistTracks={playlistTracks}
+              sortedLibraryTracks={sortedLibraryTracks}
+              recentTracks={recentTracks}
+              libSort={libSort}
+              libraryView={libraryView}
+              selectedGroup={selectedGroup}
+              onSort={handleSort}
+              onViewChange={setLibraryView}
+              onSelectGroup={(view, key) => { setSelectedGroup(key); setLibraryView(view); }}
+              onBack={() => setSelectedGroup(null)}
+              onSelectPlaylist={(id) => { setActivePlaylistId(id); setLibraryView("all"); setSelectedGroup(null); }}
+              onCreatePlaylistTab={() => {
+                const name = `新建播放列表 ${playlists.length + 1}`;
+                createPlaylist(name);
+                showToast(`已创建「${name}」`);
+              }}
+              onPlay={playTrack}
+              onRemoveTrack={removeTrack}
+              onAddToQueue={addToQueue}
+              onPlayNext={playNext}
+              onDedupe={dedupeTracks}
+              onMoveInPlaylist={moveTrackInPlaylist}
+              onRemoveFromPlaylist={removeFromPlaylist}
+              onToggleShuffle={toggleShuffle}
+              onScanFolder={() => { if (isTauri()) handleTauriFolder(); else folderInputRef.current?.click(); }}
+              onAddFiles={() => fileInputRef.current?.click()}
+              onEditTags={setTagEditorKeys}
+              onShowInfo={setInfoTrackKey}
+            />
           )}
+
         </main>
       </div>
 
       {/* ---------- 底部播放栏 ---------- */}
-      <footer className="sp-playerbar">
-        <div className="sp-now" onClick={() => { if (current) setActivePage("player"); }} title={current ? "点击展开全屏播放" : ""}>
-          <div className="sp-now-cover" style={{ background: !current?.cover ? current ? `linear-gradient(135deg, hsl(${hue} 72% 55%), hsl(${hue + 45} 72% 40%))` : "linear-gradient(135deg, #3a3f52, #232636)" : "#1f1f1f" }}>{current?.cover ? <img className="sp-cover-img" src={current.cover} alt="" /> : IconNote}</div>
-          <div className="sp-now-info"><div className="sp-now-name" title={current?.name ?? ""}>{current?.name ?? "未选择歌曲"}</div><div className="sp-now-sub">{current ? (playing ? "正在播放" : "已暂停") : "本地文件"}</div></div>
-        </div>
-        <div className="sp-ctrl">
-          <div className="sp-ctrl-btns">
-            <button className={"sp-icon-btn" + (mode === "random" ? " on" : "")} title="随机播放" onClick={toggleShuffle}>{IconShuffle}</button>
-            <button className="sp-icon-btn" title="上一首" disabled={!current} onClick={prev}>{IconPrev}</button>
-            <button className="sp-main-play" title={playing ? "暂停" : "播放"} disabled={!current} onClick={togglePlay}>{playing ? IconPause : IconPlay}</button>
-            <button className="sp-icon-btn" title="下一首" disabled={!current} onClick={next}>{IconNext}</button>
-            <button className={"sp-icon-btn" + (mode === "loop" ? " on" : "")} title={mode === "loop" ? "单曲循环" : "顺序播放"} onClick={toggleRepeat}>{mode === "loop" ? IconRepeatOne : IconRepeat}</button>
-          </div>
-          <div className="sp-progress"><span className="sp-time">{formatTime(progress)}</span><input type="range" className="sp-slider" min={0} max={duration || 0} step={0.1} value={Math.min(progress, duration || 0)} disabled={!current} style={{ background: `linear-gradient(90deg, #1DB954 ${progPct}%, #4d4d4d ${progPct}%)` }} onChange={(e) => seek(Number(e.target.value))} /><span className="sp-time">{formatTime(duration)}</span></div>
-        </div>
-        <div className="sp-right"><div className="sp-volume">{IconVolume}<input type="range" className="sp-slider" min={0} max={1} step={0.01} value={volume} style={{ background: `linear-gradient(90deg, #1DB954 ${volPct}%, #4d4d4d ${volPct}%)` }} onChange={(e) => changeVolume(Number(e.target.value))} /></div></div>
-      </footer>
+      <PlayerBar        current={current}
+        playing={playing}
+        mode={mode}
+        progress={progress}
+        duration={duration}
+        volume={volume}
+        hue={hue}
+        queueOpen={queueOpen}
+        onOpenPlayer={() => { if (current) { setPlayerReturnPage(activePage === "player" ? "home" : activePage); setActivePage("player"); } }}
+        onTogglePlay={togglePlay}
+        onPrev={prev}
+        onNext={next}
+        onSeek={seek}
+        onVolume={changeVolume}
+        onToggleShuffle={toggleShuffle}
+        onToggleRepeat={toggleRepeat}
+        onToggleQueue={() => setQueueOpen((v) => !v)}
+      />
+
+      {/* 播放队列弹出面板 */}
+      {queueOpen && (
+        <QueuePopup
+          queueKeys={queueKeys}
+          queueTracks={queueTracks}
+          current={current}
+          playing={playing}
+          hue={hue}
+          onClose={() => setQueueOpen(false)}
+          onPlayFromQueue={playFromQueue}
+          onRemoveQueueItem={removeQueueItem}
+          onClearQueue={clearQueue}
+        />
+      )}
 
       {/* 全屏播放 */}
       {activePage === "player" && current && (
-        <div className="sp-now-playing">
-          <div data-tauri-drag-region className="tb sp-now-drag" />
-          {current?.cover && (
-            <div className="sp-now-bg">
-              <img src={current.cover} alt="" />
-            </div>
+        <NowPlaying
+          current={current}
+          playing={playing}
+          mode={mode}
+          progress={progress}
+          duration={duration}
+          lyricSize={lyricSize}
+          hue={hue}
+          lyricLines={lyricLines}
+          lyricsLoading={lyricsLoading}
+          lyricSource={lyricSource}
+          onBack={() => setActivePage(playerReturnPage)}
+          onTogglePlay={togglePlay}
+          onPrev={prev}
+          onNext={next}
+          onSeek={seek}
+          onToggleShuffle={toggleShuffle}
+          onToggleRepeat={toggleRepeat}
+          onLyricSizeChange={changeLyricSize}
+          onFetchLyric={() => void fetchLyricForCurrent()}
+          onSaveLyric={() => void saveLyricToTag()}
+        />
+      )}
+      {toast && (
+        <div className="sp-toast">
+          <span>{toast.msg}</span>
+          {toast.undo && (
+            <button
+              className="sp-toast-undo"
+              onClick={() => { const u = toast.undo; setToast(null); u?.(); }}
+            >撤销</button>
           )}
-          <div className="sp-now-overlay" />
-          <button className="sp-now-back" onClick={() => setActivePage("home")} title="收起">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
-              <path d="M6 9l6 6 6-6" />
-            </svg>
-          </button>
-          {current.lyrics && (
-            <div className="sp-lyric-controls">
-              <button className="sp-lyric-size-btn" disabled={lyricSize <= 12} onClick={() => setLyricSize((s) => Math.max(12, s - 2))}>
-                <svg width="12" height="12" viewBox="0 0 12 12"><text x="6" y="10" text-anchor="middle" fill="currentColor" font-size="10" font-weight="600" font-family="inherit">A</text></svg>
-                <span style={{fontSize:8,lineHeight:1}}>-</span>
-              </button>
-              <span className="sp-lyric-size-label">{lyricSize}</span>
-              <button className="sp-lyric-size-btn" disabled={lyricSize >= 32} onClick={() => setLyricSize((s) => Math.min(32, s + 2))}>
-                <svg width="12" height="12" viewBox="0 0 12 12"><text x="6" y="10" text-anchor="middle" fill="currentColor" font-size="7" font-weight="600" font-family="inherit">A</text></svg>
-                <span style={{fontSize:8,lineHeight:1}}>+</span>
-              </button>
-            </div>
-          )}
-          <div className="sp-now-right">
-            <div className="sp-now-cover-lg" style={{ background: current.cover ? "#1f1f1f" : `linear-gradient(135deg, hsl(${hue} 72% 55%), hsl(${hue + 45} 72% 40%))` }}>{current.cover ? <img className="sp-cover-img" src={current.cover} alt="" /> : IconNote}</div>
-            <div className="sp-now-details"><h2 className="sp-now-title-lg" title={current.name}>{current.name}</h2><p className="sp-now-artist-lg">{current.artist ?? "本地文件"}</p></div>
-            <div className="sp-now-progress"><span className="sp-time">{formatTime(progress)}</span><input type="range" className="sp-slider" min={0} max={duration || 0} step={0.1} value={Math.min(progress, duration || 0)} style={{ background: `linear-gradient(90deg, #1DB954 ${progPct}%, #4d4d4d ${progPct}%)` }} onChange={(e) => seek(Number(e.target.value))} /><span className="sp-time">{formatTime(duration)}</span></div>
-            <div className="sp-now-ctrls">
-              <button className={"sp-icon-btn" + (mode === "random" ? " on" : "")} onClick={toggleShuffle}>{IconShuffle}</button>
-              <button className="sp-icon-btn" onClick={prev}>{IconPrev}</button>
-              <button className="sp-main-play" onClick={togglePlay}>{playing ? IconPause : IconPlay}</button>
-              <button className="sp-icon-btn" onClick={next}>{IconNext}</button>
-              <button className={"sp-icon-btn" + (mode === "loop" ? " on" : "")} onClick={toggleRepeat}>{mode === "loop" ? IconRepeatOne : IconRepeat}</button>
-            </div>
-          </div>
-          <div className="sp-now-lyrics" key={current.id}>{current.lyrics ? <LyricsView text={current.lyrics} currentTime={progress} onSeek={seek} fontSize={lyricSize} /> : (<div className="sp-now-no-lyrics"><p>暂无歌词</p><span>请将同名 .lrc 文件放入歌曲目录</span></div>)}</div>
         </div>
       )}
-      {toast && <div className="sp-toast">{toast}</div>}
+
+      {/* 标签编辑器（单曲 / 批量） */}
+      {tagEditorKeys && (
+        <TagEditor
+          keys={tagEditorKeys}
+          tracks={tracks}
+          onClose={() => setTagEditorKeys(null)}
+          onSaved={(paths) => { void refreshTrackTags(paths); }}
+          onRenamed={handleTrackRenamed}
+          onToast={showToast}
+        />
+      )}
+
+      {/* 歌曲详细信息 */}
+      {infoTrack && (
+        <TrackInfoPopup
+          track={infoTrack}
+          stats={stats[infoTrack.key]}
+          onClose={() => setInfoTrackKey(null)}
+          onToast={showToast}
+        />
+      )}
     </div>
   );
 }

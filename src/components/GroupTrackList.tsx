@@ -1,6 +1,8 @@
-import type { Track } from "./types";
-import { IconBars, IconPlaySm, IconNote, IconTrash } from "./icons";
-import { formatTime, hashHue } from "./utils";
+import { useState } from "react";
+import type { Track } from "../types";
+import { IconBars, IconPlaySm, IconNote } from "./icons";
+import { formatTime, hashHue } from "../lib/utils";
+import { buildTrackMenu, TrackContextMenu, type TrackMenuState } from "./TrackContextMenu";
 
 interface Props {
   tracks: Track[];
@@ -9,9 +11,15 @@ interface Props {
   removeTrack: (id: string) => void;
   groupName: string;
   onBack: () => void;
+  onAddToQueue: (key: string) => void;
+  onPlayNext: (key: string) => void;
+  onEditTags: (keys: string[]) => void;
+  onShowInfo: (key: string) => void;
 }
 
-export function GroupTrackList({ tracks, currentId, onPlay, removeTrack, groupName, onBack }: Props) {
+export function GroupTrackList({ tracks, currentId, onPlay, removeTrack, groupName, onBack, onAddToQueue, onPlayNext, onEditTags, onShowInfo }: Props) {
+  const [menu, setMenu] = useState<TrackMenuState | null>(null);
+
   return (
     <div className="sp-table" style={{padding:0}}>
       <button className="sp-ghost-btn" onClick={onBack} style={{ marginBottom: 10 }}>
@@ -32,6 +40,22 @@ export function GroupTrackList({ tracks, currentId, onPlay, removeTrack, groupNa
             key={t.id}
             className={"sp-track" + (t.id === currentId ? " active" : "")}
             onClick={() => onPlay(t.id)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setMenu({
+                x: e.clientX,
+                y: e.clientY,
+                items: buildTrackMenu({
+                  track: t,
+                  onPlay: () => onPlay(t.id),
+                  onPlayNext: () => onPlayNext(t.key),
+                  onAddToQueue: () => onAddToQueue(t.key),
+                  onShowInfo: () => onShowInfo(t.key),
+                  onEditTags: () => onEditTags([t.key]),
+                  onRemove: () => removeTrack(t.id),
+                }),
+              });
+            }}
           >
             <span className="sp-col-idx">
               {t.id === currentId ? IconBars : <><span className="sp-track-num">{i + 1}</span><span className="sp-track-hover-play">{IconPlaySm}</span></>}
@@ -48,12 +72,11 @@ export function GroupTrackList({ tracks, currentId, onPlay, removeTrack, groupNa
             <span className="sp-col-artist" title={t.artist || "未知艺术家"}>{t.artist || "未知艺术家"}</span>
             <span className="sp-col-album" title={t.album || "未知专辑"}>{t.album || "未知专辑"}</span>
             <span className="sp-col-dur">{formatTime(t.duration)}</span>
-            <span className="sp-col-del">
-              <button className="sp-del-btn" title="删除" onClick={(e) => { e.stopPropagation(); removeTrack(t.id); }}>{IconTrash}</button>
-            </span>
+            <span className="sp-col-del" />
           </div>
         ))}
       </div>
+      <TrackContextMenu menu={menu} onClose={() => setMenu(null)} />
     </div>
   );
 }

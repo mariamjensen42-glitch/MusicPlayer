@@ -1,0 +1,68 @@
+/* ── 曲目右键菜单 ── */
+
+.tcm {
+  position: fixed;
+  z-index: 200;
+  min-width: 180px;
+  padding: 6px;
+  background: #242424;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+  animation: tcm-pop 0.12s ease;
+}
+
+@keyframes tcm-pop {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.tcm-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #e5e5e5;
+  font-size: 13px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.tcm-item:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.tcm-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.tcm-item.danger {
+  color: #f0a35e;
+}
+
+.tcm-item.danger:hover:not(:disabled) {
+  background: rgba(240, 163, 94, 0.14);
+}
+
+.tcm-icon {
+  display: inline-flex;
+  color: #9a9a9a;
+  flex-shrink: 0;
+}
+
+.tcm-item.danger .tcm-icon {
+  color: #f0a35e;
+}
+
+.tcm-divider {
+  height: 1px;
+  margin: 5px 8px;
+  background: rgba(255, 255, 255, 0.08);
+}

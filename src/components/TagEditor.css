@@ -1,0 +1,461 @@
+/* ── 标签编辑弹窗 ── */
+
+.te-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.62);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  animation: te-fade-in 0.16s ease;
+}
+
+@keyframes te-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes te-pop {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.te-panel {
+  width: 600px;
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 48px);
+  overflow: hidden;
+  background: #181818;
+  border-radius: 12px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+  animation: te-pop 0.18s ease;
+}
+
+/* ── 顶部横幅(色相渐变 + 封面背景) ── */
+
+.te-banner {
+  position: relative;
+  padding: 18px 20px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.te-banner-bg {
+  position: absolute;
+  inset: -20px;
+  width: calc(100% + 40px);
+  height: calc(100% + 40px);
+  object-fit: cover;
+  opacity: 0.35;
+  filter: blur(24px);
+  transform: scale(1.1);
+}
+
+.te-banner-overlay {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.05) 0%, rgba(0, 0, 0, 0.45) 100%);
+}
+
+.te-banner-content {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.te-banner-cover {
+  width: 64px;
+  height: 64px;
+  border-radius: 8px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.75);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+.te-banner-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.te-banner-info {
+  min-width: 0;
+}
+
+.te-banner-title {
+  font-size: 17px;
+  font-weight: 800;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.te-banner-sub {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.75);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.te-badge {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.te-close {
+  position: relative;
+  margin-left: auto;
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.35);
+  color: rgba(255, 255, 255, 0.85);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+  flex-shrink: 0;
+}
+
+.te-close:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+}
+
+/* ── 主体 ── */
+
+.te-body {
+  padding: 6px 20px 4px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.te-body::-webkit-scrollbar {
+  width: 8px;
+}
+
+.te-body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+}
+
+.te-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.te-section {
+  padding: 14px 0 4px;
+}
+
+.te-section + .te-section {
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.te-section-title {
+  margin: 0 0 10px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: #a7a7a7;
+}
+
+.te-warn {
+  margin-top: 12px;
+  background: rgba(240, 163, 94, 0.12);
+  border: 1px solid rgba(240, 163, 94, 0.3);
+  color: #f0a35e;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+/* ── 字段网格 ── */
+
+.te-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px 14px;
+}
+
+.te-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #b3b3b3;
+  letter-spacing: 0.3px;
+}
+
+.te-field-full {
+  grid-column: 1 / -1;
+}
+
+.te-field input,
+.te-field select,
+.te-lyrics {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #e5e5e5;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 13px;
+  outline: none;
+  width: 100%;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+  font-family: inherit;
+}
+
+.te-field input::placeholder {
+  color: #6f6f6f;
+}
+
+.te-field input:hover,
+.te-field select:hover,
+.te-lyrics:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.te-field input:focus,
+.te-field select:focus,
+.te-lyrics:focus {
+  border-color: #1db954;
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 0 0 3px rgba(29, 185, 84, 0.18);
+}
+
+.te-lyrics {
+  resize: vertical;
+  min-height: 96px;
+  line-height: 1.6;
+  font-size: 12px;
+}
+
+/* ── 封面 ── */
+
+.te-cover {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+}
+
+.te-cover-img {
+  width: 140px;
+  height: 140px;
+  object-fit: cover;
+  border-radius: 10px;
+  background: #232323;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  flex-shrink: 0;
+}
+
+.te-cover-empty {
+  width: 140px;
+  height: 140px;
+  border-radius: 10px;
+  background: linear-gradient(160deg, #2a2a2a, #1c1c1c);
+  border: 1px dashed rgba(255, 255, 255, 0.15);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #6f6f6f;
+  flex-shrink: 0;
+}
+
+.te-cover-info {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.te-cover-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.te-cover-status {
+  font-size: 12px;
+  color: #f0a35e;
+}
+
+.te-cover-hint {
+  font-size: 11px;
+  color: #6f6f6f;
+}
+
+/* ── 按钮 ── */
+
+.te-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
+  font-weight: 600;
+}
+
+.te-btn:hover:not(:disabled) {
+  transform: scale(1.02);
+}
+
+.te-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.te-btn.small {
+  padding: 7px 14px;
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e5e5e5;
+}
+
+.te-btn.small:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.te-btn.small.danger {
+  color: #f0a35e;
+}
+
+.te-btn.small.danger:hover:not(:disabled) {
+  background: rgba(240, 163, 94, 0.12);
+  border-color: rgba(240, 163, 94, 0.4);
+}
+
+.te-btn.small.accent {
+  background: rgba(29, 185, 84, 0.14);
+  border-color: rgba(29, 185, 84, 0.45);
+  color: #1ed760;
+}
+
+.te-btn.small.accent:hover:not(:disabled) {
+  background: rgba(29, 185, 84, 0.24);
+}
+
+/* ── 文件名工具 ── */
+
+.te-fn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.te-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.te-chip {
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #b3b3b3;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.te-chip:hover {
+  background: rgba(29, 185, 84, 0.16);
+  border-color: rgba(29, 185, 84, 0.5);
+  color: #1ed760;
+}
+
+.te-fn-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.te-fn-preview {
+  font-size: 12px;
+  color: #b3b3b3;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  padding: 8px 12px;
+  word-break: break-all;
+}
+
+.te-fn-preview strong {
+  color: #1ed760;
+  font-weight: 600;
+}
+
+/* ── 底部 ── */
+
+.te-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 20px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  background: #181818;
+  flex-shrink: 0;
+}
+
+.te-btn.ghost {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #e5e5e5;
+  padding: 9px 22px;
+  font-size: 13px;
+}
+
+.te-btn.ghost:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.5);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.te-btn.primary {
+  background: #1db954;
+  border: none;
+  color: #000;
+  padding: 9px 26px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.te-btn.primary:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
