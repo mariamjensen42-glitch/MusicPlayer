@@ -16,6 +16,7 @@ import {
   Trash2,
   AudioLines,
   ListMusic,
+  List,
 } from "lucide-react";
 
 // Spotify-style logo — custom SVG
@@ -44,3 +45,5 @@ export const IconVolume    = <Volume2 size={20} />;
 export const IconTrash     = <Trash2 size={15} />;
 export const IconBars      = <AudioLines size={16} color="#1DB954" />;
 export const IconQueue     = <ListMusic size={20} />;
+export const IconList      = <List size={22} />;
+export const IconPlayAll   = <Play size={15} fill="currentColor" />;

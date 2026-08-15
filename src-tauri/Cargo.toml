@@ -25,7 +25,8 @@ tauri-plugin-log = "2"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", features = ["json", "blocking"] }
+tokio = { version = "1", features = ["macros"] }
 aes = "0.8"
 cipher = { version = "0.4", features = ["block-padding", "alloc"] }
 md5 = "0.7"

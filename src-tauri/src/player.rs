@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read, Seek};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -40,6 +40,13 @@ pub(crate) enum PlayerCommand {
     /// 播放文件。若当前有曲目在播则与之交叉淡化;play=false 时仅载入不播放(恢复暂停态)
     Play {
         path: String,
+        start: f64,
+        play: bool,
+    },
+    /// 播放在线曲目(URL + 时长)。交叉淡化与本地一致;不写恢复状态(链接可能过期)
+    PlayUrl {
+        url: String,
+        duration: f64,
         start: f64,
         play: bool,
     },
@@ -244,15 +251,115 @@ fn update_fades(
 
 // ── 解码与播放 ─────────────────────────────────────
 
-/// 打开并解码音频文件,返回解码器与时长(秒)
-fn make_source(path: &str) -> Result<(rodio::Decoder<BufReader<File>>, f64), String> {
+/// 可定位的解码来源：本地文件或在线流（见 crate::http_stream）
+/// rodio 要求 `Read + Seek + Send + Sync`；多非自动 trait 不能直接作为
+/// trait object，用包装 trait 表达。
+trait AudioSource: Read + Seek + Send + Sync {}
+impl<T: Read + Seek + Send + Sync> AudioSource for T {}
+type DynReader = Box<dyn AudioSource>;
+
+/// 打开并解码本地音频文件,返回解码器与时长(秒)
+fn make_local_source(path: &str) -> Result<(rodio::Decoder<DynReader>, f64), String> {
     let file = File::open(path).map_err(|e| format!("无法打开文件：{e}"))?;
-    let source = Decoder::try_from(BufReader::new(file)).map_err(|e| format!("无法解码：{e}"))?;
+    let reader: DynReader = Box::new(BufReader::new(file));
+    let source = Decoder::new(reader).map_err(|e| format!("无法解码：{e}"))?;
     let duration = source
         .total_duration()
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
     Ok((source, duration))
+}
+
+/// 打开并解码在线音频流（时长由前端搜索结果提供，不在此探测——那需要下载全曲）
+fn make_online_source(url: &str) -> Result<rodio::Decoder<DynReader>, String> {
+    let stream =
+        crate::http_stream::HttpStream::open(url).map_err(|e| format!("无法打开在线音频：{e}"))?;
+    let reader: DynReader = Box::new(BufReader::new(stream));
+    Decoder::new(reader).map_err(|e| format!("无法解码在线音频：{e}"))
+}
+
+/// 当前曲目：key（本地路径或在线 URL）、时长、player 下标、是否在线。
+/// 在线曲目不写入恢复状态（CDN 链接会过期，重启后无法续播）。
+struct Current {
+    key: String,
+    duration: f64,
+    idx: usize,
+    online: bool,
+}
+
+/// 交叉淡化编排：清空/淡出旧曲目并起播新曲目，返回新的当前曲目。
+/// 调用方必须先成功解码（解码失败时保持旧曲目继续播放）。
+#[allow(clippy::too_many_arguments)]
+fn begin_play(
+    players: &[Player; 2],
+    current: Option<&Current>,
+    source: rodio::Decoder<DynReader>,
+    key: String,
+    duration: f64,
+    start: f64,
+    play: bool,
+    online: bool,
+    fade_config: FadeConfig,
+    user_volume: f32,
+    ramps: &mut Vec<Ramp>,
+    fade_action: &mut Option<FadeAction>,
+    volumes: &mut [f32; 2],
+) -> Current {
+    cancel_fades(players, ramps, fade_action);
+    let old_idx = current.map(|c| c.idx);
+    let new_idx = old_idx.map_or(0, |i| 1 - i);
+    let fade_dur = if old_idx.is_some() {
+        Duration::from_millis(fade_config.crossfade_ms)
+    } else {
+        Duration::from_millis(fade_config.fade_in_ms)
+    };
+    // 淡入时长为 0 时直接以目标音量起播,不做淡入
+    let initial_vol = if play && fade_dur > Duration::ZERO {
+        0.0
+    } else {
+        user_volume
+    };
+
+    start_on(&players[new_idx], source, start, play, initial_vol);
+    volumes[new_idx] = initial_vol;
+
+    if play && fade_dur > Duration::ZERO {
+        // 新曲目从 0 淡入(与旧曲目重叠时为交叉淡化)
+        ramps.push(Ramp {
+            player: new_idx,
+            from: 0.0,
+            to: user_volume,
+            started: Instant::now(),
+            duration: fade_dur,
+        });
+    }
+    if let Some(i) = old_idx {
+        let crossfade = Duration::from_millis(fade_config.crossfade_ms);
+        if players[i].is_paused() || players[i].empty() {
+            // 旧曲目已暂停/已播完:无需淡出,直接清空
+            players[i].clear();
+        } else if crossfade.is_zero() {
+            // 交叉淡化关闭:旧曲目立即清空(切歌即时切换)
+            players[i].clear();
+        } else {
+            // 旧曲目淡出,完成后清空其队列
+            ramps.push(Ramp {
+                player: i,
+                from: volumes[i],
+                to: 0.0,
+                started: Instant::now(),
+                duration: crossfade,
+            });
+            *fade_action = Some(FadeAction::ClearFaded(i));
+        }
+    }
+
+    Current {
+        key,
+        duration,
+        idx: new_idx,
+        online,
+    }
 }
 
 /// 清空目标 player 并播放新曲目。play=false 时保持暂停(用于恢复未播放的暂停态)。
@@ -305,8 +412,8 @@ pub(crate) fn player_thread(rx: mpsc::Receiver<PlayerCommand>, app: AppHandle) {
     let mut fade_config = FadeConfig::default();
     let mut volumes = [user_volume, user_volume];
 
-    // 当前曲目：(path, duration, player 下标)
-    let mut current: Option<(String, f64, usize)> = None;
+    // 当前曲目(key：本地路径或在线 URL, duration, player 下标, 是否在线)
+    let mut current: Option<Current> = None;
     let mut ramps: Vec<Ramp> = Vec::new();
     let mut fade_action: Option<FadeAction> = None;
     let mut tick: u32 = 0;
@@ -318,58 +425,23 @@ pub(crate) fn player_thread(rx: mpsc::Receiver<PlayerCommand>, app: AppHandle) {
             Ok(cmd) => match cmd {
                 PlayerCommand::Play { path, start, play } => {
                     // 先解码成功再交叉淡化:失败时保持旧曲目继续播放,不打断
-                    match make_source(&path) {
+                    match make_local_source(&path) {
                         Ok((source, duration)) => {
-                            cancel_fades(&players, &mut ramps, &mut fade_action);
-                            let old_idx = current.map(|(_, _, i)| i);
-                            let new_idx = old_idx.map_or(0, |i| 1 - i);
-                            let fade_dur = if old_idx.is_some() {
-                                Duration::from_millis(fade_config.crossfade_ms)
-                            } else {
-                                Duration::from_millis(fade_config.fade_in_ms)
-                            };
-                            // 淡入时长为 0 时直接以目标音量起播,不做淡入
-                            let initial_vol = if play && fade_dur > Duration::ZERO {
-                                0.0
-                            } else {
-                                user_volume
-                            };
-
-                            start_on(&players[new_idx], source, start, play, initial_vol);
-                            volumes[new_idx] = initial_vol;
-
-                            if play && fade_dur > Duration::ZERO {
-                                // 新曲目从 0 淡入(与旧曲目重叠时为交叉淡化)
-                                ramps.push(Ramp {
-                                    player: new_idx,
-                                    from: 0.0,
-                                    to: user_volume,
-                                    started: Instant::now(),
-                                    duration: fade_dur,
-                                });
-                            }
-                            if let Some(i) = old_idx {
-                                let crossfade = Duration::from_millis(fade_config.crossfade_ms);
-                                if players[i].is_paused() || players[i].empty() {
-                                    // 旧曲目已暂停/已播完:无需淡出,直接清空
-                                    players[i].clear();
-                                } else if crossfade.is_zero() {
-                                    // 交叉淡化关闭:旧曲目立即清空(切歌即时切换)
-                                    players[i].clear();
-                                } else {
-                                    // 旧曲目淡出,完成后清空其队列
-                                    ramps.push(Ramp {
-                                        player: i,
-                                        from: volumes[i],
-                                        to: 0.0,
-                                        started: Instant::now(),
-                                        duration: crossfade,
-                                    });
-                                    fade_action = Some(FadeAction::ClearFaded(i));
-                                }
-                            }
-
-                            current = Some((path.clone(), duration, new_idx));
+                            current = Some(begin_play(
+                                &players,
+                                current.as_ref(),
+                                source,
+                                path.clone(),
+                                duration,
+                                start,
+                                play,
+                                false,
+                                fade_config,
+                                user_volume,
+                                &mut ramps,
+                                &mut fade_action,
+                                &mut volumes,
+                            ));
                             last_saved_at = Instant::now();
                             save_resume(
                                 &app,
@@ -386,27 +458,60 @@ pub(crate) fn player_thread(rx: mpsc::Receiver<PlayerCommand>, app: AppHandle) {
                         }
                     }
                 }
+                PlayerCommand::PlayUrl {
+                    url,
+                    duration,
+                    start,
+                    play,
+                } => {
+                    match make_online_source(&url) {
+                        Ok(source) => {
+                            current = Some(begin_play(
+                                &players,
+                                current.as_ref(),
+                                source,
+                                url,
+                                duration,
+                                start,
+                                play,
+                                true,
+                                fade_config,
+                                user_volume,
+                                &mut ramps,
+                                &mut fade_action,
+                                &mut volumes,
+                            ));
+                            last_saved_at = Instant::now();
+                            // 在线曲目不写恢复状态(链接可能过期)
+                        }
+                        Err(msg) => {
+                            let _ = app.emit("player-error", format!("无法播放：{msg}"));
+                        }
+                    }
+                }
                 PlayerCommand::Pause => {
                     cancel_fades(&players, &mut ramps, &mut fade_action);
-                    if let Some((path, _, i)) = &current {
-                        let pos = players[*i].get_pos().as_secs_f64();
+                    if let Some(c) = &current {
+                        let pos = players[c.idx].get_pos().as_secs_f64();
                         ramps.push(Ramp {
-                            player: *i,
-                            from: volumes[*i],
+                            player: c.idx,
+                            from: volumes[c.idx],
                             to: 0.0,
                             started: Instant::now(),
                             duration: FADE_FAST_DURATION,
                         });
                         fade_action = Some(FadeAction::PauseAll);
-                        save_resume(
-                            &app,
-                            &ResumeState {
-                                path: path.clone(),
-                                position: pos,
-                                playing: false,
-                                updated_at: now_secs(),
-                            },
-                        );
+                        if !c.online {
+                            save_resume(
+                                &app,
+                                &ResumeState {
+                                    path: c.key.clone(),
+                                    position: pos,
+                                    playing: false,
+                                    updated_at: now_secs(),
+                                },
+                            );
+                        }
                     } else {
                         for p in &players {
                             p.pause();
@@ -414,28 +519,30 @@ pub(crate) fn player_thread(rx: mpsc::Receiver<PlayerCommand>, app: AppHandle) {
                     }
                 }
                 PlayerCommand::Resume => {
-                    if let Some((path, _, i)) = &current {
-                        let pos = players[*i].get_pos().as_secs_f64();
-                        if players[*i].is_paused() {
+                    if let Some(c) = &current {
+                        let pos = players[c.idx].get_pos().as_secs_f64();
+                        if players[c.idx].is_paused() {
                             cancel_fades(&players, &mut ramps, &mut fade_action);
-                            players[*i].play();
+                            players[c.idx].play();
                             ramps.push(Ramp {
-                                player: *i,
-                                from: volumes[*i],
+                                player: c.idx,
+                                from: volumes[c.idx],
                                 to: user_volume,
                                 started: Instant::now(),
                                 duration: FADE_FAST_DURATION,
                             });
                         }
-                        save_resume(
-                            &app,
-                            &ResumeState {
-                                path: path.clone(),
-                                position: pos,
-                                playing: true,
-                                updated_at: now_secs(),
-                            },
-                        );
+                        if !c.online {
+                            save_resume(
+                                &app,
+                                &ResumeState {
+                                    path: c.key.clone(),
+                                    position: pos,
+                                    playing: true,
+                                    updated_at: now_secs(),
+                                },
+                            );
+                        }
                     }
                 }
                 PlayerCommand::Seek(pos) => {
@@ -444,16 +551,22 @@ pub(crate) fn player_thread(rx: mpsc::Receiver<PlayerCommand>, app: AppHandle) {
                         p.set_volume(user_volume);
                     }
                     volumes = [user_volume, user_volume];
-                    if let Some((path, _, i)) = &current {
-                        let path = path.clone();
-                        let i = *i;
+                    if let Some(c) = &current {
+                        let key = c.key.clone();
+                        let i = c.idx;
+                        let online = c.online;
                         let cur = players[i].get_pos().as_secs_f64();
                         if needs_reddecode(pos, cur) {
                             // 向后 seek:symphonia 对部分格式不支持在解码流内回退(ForwardOnly),
-                            // 重新解码文件并从头 seek 到目标位置(向前,各格式均支持)
+                            // 重新打开来源并从头 seek 到目标位置(向前,各格式均支持)
                             let was_paused = players[i].is_paused();
-                            match make_source(&path) {
-                                Ok((source, _duration)) => {
+                            let result = if online {
+                                make_online_source(&key)
+                            } else {
+                                make_local_source(&key).map(|(s, _)| s)
+                            };
+                            match result {
+                                Ok(source) => {
                                     start_on(&players[i], source, pos, !was_paused, user_volume);
                                 }
                                 Err(msg) => {
@@ -470,16 +583,18 @@ pub(crate) fn player_thread(rx: mpsc::Receiver<PlayerCommand>, app: AppHandle) {
                                 error!("[player] seek 失败：{e:?}");
                             }
                         }
-                        let playing = !players[i].empty() && !players[i].is_paused();
-                        save_resume(
-                            &app,
-                            &ResumeState {
-                                path,
-                                position: pos,
-                                playing,
-                                updated_at: now_secs(),
-                            },
-                        );
+                        if !online {
+                            let playing = !players[i].empty() && !players[i].is_paused();
+                            save_resume(
+                                &app,
+                                &ResumeState {
+                                    path: key,
+                                    position: pos,
+                                    playing,
+                                    updated_at: now_secs(),
+                                },
+                            );
+                        }
                     }
                 }
                 PlayerCommand::Volume(v) => {
@@ -492,10 +607,10 @@ pub(crate) fn player_thread(rx: mpsc::Receiver<PlayerCommand>, app: AppHandle) {
                 }
                 PlayerCommand::Stop => {
                     cancel_fades(&players, &mut ramps, &mut fade_action);
-                    if let Some((_, _, i)) = &current {
+                    if let Some(c) = &current {
                         ramps.push(Ramp {
-                            player: *i,
-                            from: volumes[*i],
+                            player: c.idx,
+                            from: volumes[c.idx],
                             to: 0.0,
                             started: Instant::now(),
                             duration: FADE_FAST_DURATION,
@@ -510,18 +625,20 @@ pub(crate) fn player_thread(rx: mpsc::Receiver<PlayerCommand>, app: AppHandle) {
                     clear_resume(&app);
                 }
                 PlayerCommand::SaveNow => {
-                    if let Some((path, _, i)) = &current {
-                        let pos = players[*i].get_pos().as_secs_f64();
-                        let playing = !players[*i].empty() && !players[*i].is_paused();
-                        save_resume(
-                            &app,
-                            &ResumeState {
-                                path: path.clone(),
-                                position: pos,
-                                playing,
-                                updated_at: now_secs(),
-                            },
-                        );
+                    if let Some(c) = &current {
+                        if !c.online {
+                            let pos = players[c.idx].get_pos().as_secs_f64();
+                            let playing = !players[c.idx].empty() && !players[c.idx].is_paused();
+                            save_resume(
+                                &app,
+                                &ResumeState {
+                                    path: c.key.clone(),
+                                    position: pos,
+                                    playing,
+                                    updated_at: now_secs(),
+                                },
+                            );
+                        }
                     }
                 }
                 PlayerCommand::SetFadeConfig {
@@ -534,11 +651,11 @@ pub(crate) fn player_thread(rx: mpsc::Receiver<PlayerCommand>, app: AppHandle) {
                     };
                 }
                 PlayerCommand::UpdatePath { old_path, new_path } => {
-                    if let Some((path, _, i)) = &mut current {
-                        if *path == old_path {
-                            *path = new_path.clone();
-                            let pos = players[*i].get_pos().as_secs_f64();
-                            let playing = !players[*i].empty() && !players[*i].is_paused();
+                    if let Some(c) = &mut current {
+                        if !c.online && c.key == old_path {
+                            c.key = new_path.clone();
+                            let pos = players[c.idx].get_pos().as_secs_f64();
+                            let playing = !players[c.idx].empty() && !players[c.idx].is_paused();
                             save_resume(
                                 &app,
                                 &ResumeState {
@@ -566,17 +683,17 @@ pub(crate) fn player_thread(rx: mpsc::Receiver<PlayerCommand>, app: AppHandle) {
         );
 
         // 曲目自然结束前的结尾淡出(剩余不足交叉淡化时长时平滑降到 0)
-        if let Some((_, dur, i)) = &current {
+        if let Some(c) = &current {
             let tail = fade_config.crossfade_ms as f64 / 1000.0;
-            if !players[*i].is_paused()
-                && volumes[*i] > 0.001
-                && !ramps.iter().any(|r| r.player == *i)
+            if !players[c.idx].is_paused()
+                && volumes[c.idx] > 0.001
+                && !ramps.iter().any(|r| r.player == c.idx)
             {
-                let pos = players[*i].get_pos().as_secs_f64();
-                if let Some(remaining) = tail_fade_remaining(*dur, pos, tail) {
+                let pos = players[c.idx].get_pos().as_secs_f64();
+                if let Some(remaining) = tail_fade_remaining(c.duration, pos, tail) {
                     ramps.push(Ramp {
-                        player: *i,
-                        from: volumes[*i],
+                        player: c.idx,
+                        from: volumes[c.idx],
                         to: 0.0,
                         started: Instant::now(),
                         duration: Duration::from_secs_f64(remaining.max(0.05)),
@@ -587,9 +704,9 @@ pub(crate) fn player_thread(rx: mpsc::Receiver<PlayerCommand>, app: AppHandle) {
 
         // 结束检测:当前曲目自然播放完毕
         let mut ended_idx: Option<usize> = None;
-        if let Some((_, _, i)) = &current {
-            if players[*i].empty() && !players[*i].is_paused() {
-                ended_idx = Some(*i);
+        if let Some(c) = &current {
+            if players[c.idx].empty() && !players[c.idx].is_paused() {
+                ended_idx = Some(c.idx);
             }
         }
         if let Some(i) = ended_idx {
@@ -611,16 +728,19 @@ pub(crate) fn player_thread(rx: mpsc::Receiver<PlayerCommand>, app: AppHandle) {
         tick = tick.wrapping_add(1);
         if tick.is_multiple_of(PROGRESS_EVERY_TICKS) {
             let (position, playing) = match &current {
-                Some((path, _, i)) => {
-                    let pos = players[*i].get_pos().as_secs_f64();
-                    let playing = !players[*i].empty() && !players[*i].is_paused();
-                    // 播放中节流保存恢复位置(约每 5 秒)
-                    if playing && last_saved_at.elapsed().as_secs_f64() >= RESUME_SAVE_INTERVAL {
+                Some(c) => {
+                    let pos = players[c.idx].get_pos().as_secs_f64();
+                    let playing = !players[c.idx].empty() && !players[c.idx].is_paused();
+                    // 播放中节流保存恢复位置(约每 5 秒);在线曲目不保存
+                    if !c.online
+                        && playing
+                        && last_saved_at.elapsed().as_secs_f64() >= RESUME_SAVE_INTERVAL
+                    {
                         last_saved_at = Instant::now();
                         save_resume(
                             &app,
                             &ResumeState {
-                                path: path.clone(),
+                                path: c.key.clone(),
                                 position: pos,
                                 playing: true,
                                 updated_at: now_secs(),
@@ -631,7 +751,7 @@ pub(crate) fn player_thread(rx: mpsc::Receiver<PlayerCommand>, app: AppHandle) {
                 }
                 None => (0.0, false),
             };
-            let duration = current.as_ref().map(|c| c.1).unwrap_or(0.0);
+            let duration = current.as_ref().map(|c| c.duration).unwrap_or(0.0);
             if let Err(e) = app.emit(
                 "player-progress",
                 PlayerProgress {
@@ -656,6 +776,22 @@ pub(crate) fn player_play(
     play: bool,
 ) -> Result<(), String> {
     state.send(PlayerCommand::Play { path, start, play })
+}
+
+#[tauri::command]
+pub(crate) fn player_play_url(
+    state: tauri::State<'_, PlayerState>,
+    url: String,
+    duration: f64,
+    start: f64,
+    play: bool,
+) -> Result<(), String> {
+    state.send(PlayerCommand::PlayUrl {
+        url,
+        duration,
+        start,
+        play,
+    })
 }
 
 #[tauri::command]

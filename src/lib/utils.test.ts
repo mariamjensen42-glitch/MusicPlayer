@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeAll, afterAll, beforeEach } from "vitest";
-import { dedupeIdentity, filterNewRustTracks, formatTime, hashHue, isAudioFile, loadLyricSize, loadPlayMode, loadVolume, parseLyrics, saveLyricSize, savePlayMode, saveVolume, shortName } from "./utils";
+import { dedupeIdentity, filterNewRustTracks, formatTime, hashHue, isAudioFile, loadLyricSize, loadPlayMode, loadVolume, onlineKey, onlineToTrack, parseLyrics, saveLyricSize, savePlayMode, saveVolume, shortName } from "./utils";
 import type { RustAudioTrack, Track } from "../types";
 
 describe("formatTime", () => {
@@ -257,5 +257,47 @@ describe("播放模式持久化", () => {
   it("非法值回退默认顺序", () => {
     store.set("music_player_play_mode", "shuffle");
     expect(loadPlayMode()).toBe("order");
+  });
+});
+
+describe("onlineToTrack", () => {
+  it("转换完整在线搜索结果", () => {
+    const t = onlineToTrack({ source: "wy", songId: 123, name: "测试歌", artist: "歌手A、歌手B", album: "专辑X", duration: 213, picUrl: "http://p1.music.126.net/abc.jpg" });
+    expect(t.id).toBe("online:123");
+    expect(t.key).toBe("online:123");
+    expect(t.name).toBe("歌手A、歌手B - 测试歌");
+    expect(t.artist).toBe("歌手A、歌手B");
+    expect(t.album).toBe("专辑X");
+    expect(t.duration).toBe(213);
+    expect(t.cover).toBe("http://p1.music.126.net/abc.jpg");
+    expect(t.online).toBe(true);
+    expect(t.url).toBe("");
+  });
+
+  it("填充播放链接", () => {
+    const t = onlineToTrack({ source: "wy", songId: 7, name: "歌", artist: "", album: "", duration: 0, picUrl: null }, "https://m701.music.126.net/a.mp3");
+    expect(t.url).toBe("https://m701.music.126.net/a.mp3");
+    // 无艺术家时直接用歌名
+    expect(t.name).toBe("歌");
+  });
+
+  it("onlineKey 与 key 一致", () => {
+    const t = { songId: 42, name: "x", artist: "", album: "", duration: 0, picUrl: null, source: "wy" };
+    expect(onlineKey(t)).toBe("online:42");
+    expect(onlineToTrack(t).key).toBe(onlineKey(t));
+  });
+
+  it("酷狗曲目（songId=0）用 hash 生成唯一 key", () => {
+    const a = { songId: 0, hash: "HASH1", name: "a", artist: "", album: "", duration: 0, picUrl: null, source: "kg" };
+    const b = { songId: 0, hash: "HASH2", name: "b", artist: "", album: "", duration: 0, picUrl: null, source: "kg" };
+    expect(onlineKey(a)).toBe("online:kg:HASH1");
+    expect(onlineKey(b)).toBe("online:kg:HASH2");
+    expect(onlineKey(a)).not.toBe(onlineKey(b));
+  });
+
+  it("QQ音乐曲目用 mid 生成 key", () => {
+    const t = { source: "tx", songId: 0, mid: "0039MnYb0qxYhV", name: "x", artist: "", album: "", duration: 0, picUrl: null };
+    expect(onlineKey(t)).toBe("online:tx:0039MnYb0qxYhV");
+    expect(onlineToTrack(t).key).toBe(onlineKey(t));
   });
 });

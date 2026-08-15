@@ -3,11 +3,14 @@ import type { LyricLine, PlayMode, Track } from "../types";
 import { formatTime } from "../lib/utils";
 import { LyricsView } from "./LyricsView";
 import { SeekSlider } from "./SeekSlider";
+import { QualityBadge } from "./QualityBadge";
 import { IconNote, IconPlay, IconPause, IconPrev, IconNext, IconShuffle, IconRepeat, IconRepeatOne } from "./icons";
 import { Captions, Loader2, Save, ScanEye } from "lucide-react";
 
 interface NowPlayingProps {
   current: Track;
+  /** 当前在线曲目已解析的音质（如 "flac"），本地曲目无 */
+  quality?: string;
   playing: boolean;
   mode: PlayMode;
   progress: number;
@@ -39,7 +42,7 @@ const FLOAT_S = 6;
 
 export function NowPlaying(props: NowPlayingProps) {
   const {
-    current, playing, mode, progress, duration, lyricSize, hue,
+    current, quality, playing, mode, progress, duration, lyricSize, hue,
     lyricLines, lyricsLoading, lyricSource,
     onBack, onTogglePlay, onPrev, onNext, onSeek,
     onToggleShuffle, onToggleRepeat, onLyricSizeChange, onFetchLyric, onSaveLyric,
@@ -130,7 +133,10 @@ export function NowPlaying(props: NowPlayingProps) {
           {current.cover ? <img className="sp-cover-img" src={current.cover} alt="" /> : IconNote}
         </div>
         <div className="sp-now-details">
-          <h2 className="sp-now-title-lg" title={current.name}>{current.name}</h2>
+          <div className="sp-now-title-row">
+            <h2 className="sp-now-title-lg" title={current.name}>{current.name}</h2>
+            {quality && <QualityBadge quality={quality} />}
+          </div>
           <p className="sp-now-artist-lg" title={current.album}>{current.artist ?? "本地文件"}{current.album ? ` · ${current.album}` : ""}</p>
         </div>
         <div className="sp-now-progress">

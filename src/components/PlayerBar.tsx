@@ -1,10 +1,13 @@
 import type { PlayMode, Track } from "../types";
 import { formatTime } from "../lib/utils";
 import { SeekSlider } from "./SeekSlider";
+import { QualityBadge } from "./QualityBadge";
 import { IconNote, IconPlay, IconPause, IconPrev, IconNext, IconShuffle, IconRepeat, IconRepeatOne, IconVolume, IconQueue } from "./icons";
 
 interface PlayerBarProps {
   current: Track | null;
+  /** 当前在线曲目已解析的音质（如 "flac"），本地曲目无 */
+  quality?: string;
   playing: boolean;
   mode: PlayMode;
   progress: number;
@@ -25,7 +28,7 @@ interface PlayerBarProps {
 
 export function PlayerBar(props: PlayerBarProps) {
   const {
-    current, playing, mode, progress, duration, volume, hue, queueOpen,
+    current, quality, playing, mode, progress, duration, volume, hue, queueOpen,
     onOpenPlayer, onTogglePlay, onPrev, onNext, onSeek, onVolume,
     onToggleShuffle, onToggleRepeat, onToggleQueue,
   } = props;
@@ -36,7 +39,13 @@ export function PlayerBar(props: PlayerBarProps) {
     <footer className="sp-playerbar">
       <div className="sp-now" onClick={onOpenPlayer} title={current ? "点击展开全屏播放" : ""}>
         <div className="sp-now-cover" style={{ background: !current?.cover ? current ? `linear-gradient(135deg, hsl(${hue} 72% 55%), hsl(${hue + 45} 72% 40%))` : "linear-gradient(135deg, #3a3f52, #232636)" : "#1f1f1f" }}>{current?.cover ? <img className="sp-cover-img" src={current.cover} alt="" /> : IconNote}</div>
-        <div className="sp-now-info"><div className="sp-now-name" title={current?.name ?? ""}>{current?.name ?? "未选择歌曲"}</div><div className="sp-now-sub">{current ? (playing ? "正在播放" : "已暂停") : "本地文件"}</div></div>
+        <div className="sp-now-info">
+          <div className="sp-now-title">
+            <div className="sp-now-name" title={current?.name ?? ""}>{current?.name ?? "未选择歌曲"}</div>
+            {quality && <QualityBadge quality={quality} />}
+          </div>
+          <div className="sp-now-sub">{current ? (playing ? "正在播放" : "已暂停") : "本地文件"}</div>
+        </div>
       </div>
       <div className="sp-ctrl">
         <div className="sp-ctrl-btns">

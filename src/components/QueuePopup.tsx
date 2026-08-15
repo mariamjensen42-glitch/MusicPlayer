@@ -1,5 +1,6 @@
 import type { Track } from "../types";
 import { formatTime } from "../lib/utils";
+import { QualityBadge } from "./QualityBadge";
 import { IconNote, IconTrash } from "./icons";
 
 interface QueuePopupProps {
@@ -8,6 +9,8 @@ interface QueuePopupProps {
   current: Track | null;
   playing: boolean;
   hue: number;
+  /** 查询在线曲目已解析的音质（key 见 onlineKey；未解析返回 undefined） */
+  qualityOf: (key: string) => string | undefined;
   onClose: () => void;
   onPlayFromQueue: (key: string) => void;
   onRemoveQueueItem: (idx: number) => void;
@@ -15,7 +18,7 @@ interface QueuePopupProps {
 }
 
 export function QueuePopup(props: QueuePopupProps) {
-  const { queueKeys, queueTracks, current, playing, hue, onClose, onPlayFromQueue, onRemoveQueueItem, onClearQueue } = props;
+  const { queueKeys, queueTracks, current, playing, hue, qualityOf, onClose, onPlayFromQueue, onRemoveQueueItem, onClearQueue } = props;
 
   return (
     <div className="sp-queue-pop">
@@ -44,14 +47,18 @@ export function QueuePopup(props: QueuePopupProps) {
           </div>
         ) : (
           <div className="sp-queue-pop-list">
-            {queueTracks.map((t, i) => (
-              <div key={t.id} className={"sp-queue-pop-item" + (t.id === current?.id ? " active" : "")} onClick={() => onPlayFromQueue(t.key)} title={t.name}>
-                <span className="sp-queue-idx">{i + 1}</span>
-                <span className="sp-queue-name">{t.name}</span>
-                <span className="sp-col-dur">{formatTime(t.duration)}</span>
-                <button className="sp-del-btn" style={{ opacity: 1, width: 22, height: 22 }} title="移出队列" onClick={(e) => { e.stopPropagation(); onRemoveQueueItem(i); }}>{IconTrash}</button>
-              </div>
-            ))}
+            {queueTracks.map((t, i) => {
+              const q = t.online ? qualityOf(t.key) : undefined;
+              return (
+                <div key={t.id} className={"sp-queue-pop-item" + (t.id === current?.id ? " active" : "")} onClick={() => onPlayFromQueue(t.key)} title={t.name}>
+                  <span className="sp-queue-idx">{i + 1}</span>
+                  <span className="sp-queue-name">{t.name}</span>
+                  {q && <QualityBadge quality={q} />}
+                  <span className="sp-col-dur">{formatTime(t.duration)}</span>
+                  <button className="sp-del-btn" style={{ opacity: 1, width: 22, height: 22 }} title="移出队列" onClick={(e) => { e.stopPropagation(); onRemoveQueueItem(i); }}>{IconTrash}</button>
+                </div>
+              );
+            })}
           </div>
         )}
         {queueTracks.length > 0 && (

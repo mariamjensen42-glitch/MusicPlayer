@@ -1,7 +1,11 @@
 mod chat;
+mod http_stream;
 mod lyrics;
+mod online;
 mod player;
+mod playlists;
 mod scan;
+mod sources;
 mod storage;
 mod tags;
 mod watch;
@@ -69,6 +73,26 @@ pub fn run() {
             chat::chat_deepseek,
             chat::generate_description,
             lyrics::fetch_online_lyric,
+            online::search_online,
+            online::resolve_play_url,
+            sources::load_sources,
+            sources::save_sources,
+            sources::lx_http,
+            playlists::kg_hot_playlists,
+            playlists::kg_playlist_tags,
+            playlists::kg_playlist_detail,
+            playlists::wy_hot_playlists,
+            playlists::wy_playlist_tags,
+            playlists::wy_playlist_detail,
+            playlists::kw_hot_playlists,
+            playlists::kw_playlist_tags,
+            playlists::kw_playlist_detail,
+            playlists::tx_hot_playlists,
+            playlists::tx_playlist_tags,
+            playlists::tx_playlist_detail,
+            playlists::mg_hot_playlists,
+            playlists::mg_playlist_tags,
+            playlists::mg_playlist_detail,
             scan::scan_folder,
             storage::save_scan_folder,
             storage::get_scan_folders,
@@ -78,6 +102,7 @@ pub fn run() {
             watch::get_watch_folders,
             watch::toggle_watch_folder,
             player::player_play,
+            player::player_play_url,
             player::player_pause,
             player::player_resume,
             player::player_seek,

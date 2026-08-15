@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { WatchFolder, RustAudioTrack, PlayMode } from "../types";
+import type { WatchFolder, RustAudioTrack, PlayMode, SourceScript } from "../types";
 import { IconFolder, IconPlus, IconTrash } from "./icons";
+import { SourceManager } from "./SourceManager";
 import "./Settings.css";
 
 interface Props {
@@ -13,6 +14,8 @@ interface Props {
   fadeInMs: number;
   /** 交叉淡化时长（毫秒，0 = 关闭） */
   crossfadeMs: number;
+  sourceScripts: SourceScript[];
+  onSourceScriptsChange: (scripts: SourceScript[]) => void;
   onModeChange: (mode: PlayMode) => void;
   onFadeInChange: (ms: number) => void;
   onCrossfadeChange: (ms: number) => void;
@@ -34,6 +37,7 @@ const MODE_OPTIONS: { value: PlayMode; label: string }[] = [
 
 export function Settings({
   watchFolders, historyFolders, tracks, lyricSize, mode, fadeInMs, crossfadeMs,
+  sourceScripts, onSourceScriptsChange,
   onModeChange, onFadeInChange, onCrossfadeChange,
   onClearHistory, onClearStats, onClearQueue,
   onWatchFoldersChange, onHistoryFoldersChange, onTracksAdd, onLyricSizeChange, onToast,
@@ -185,6 +189,9 @@ export function Settings({
           ))
         )}
       </div>
+
+      {/* ── 音源脚本 ── */}
+      <SourceManager scripts={sourceScripts} onScriptsChange={onSourceScriptsChange} onToast={onToast} />
 
       {/* ── 扫描历史 ── */}
       {historyFolders.length > 0 && (

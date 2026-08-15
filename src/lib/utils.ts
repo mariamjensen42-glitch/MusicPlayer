@@ -1,5 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
-import type { LyricLine, LyricWord, PlayHistoryEntry, Playlist, PlayMode, RustAudioTrack, Track } from "../types";
+import type { LyricLine, LyricWord, OnlineTrack, PlayHistoryEntry, Playlist, PlayMode, RustAudioTrack, Track } from "../types";
 
 /* ── 基础格式化 ── */
 
@@ -176,6 +176,33 @@ export function rustToTrack(t: RustAudioTrack): Track {
     album: t.album ?? undefined,
     lyrics: t.lyrics ?? undefined,
   };
+}
+
+/**
+ * 将在线搜索结果转为前端 Track。`url` 为播放链接（先经取链解析，
+ * 未解析时为空串，播放前必须填充）。key 见 onlineKey（网易云 songId /
+ * 酷狗 hash / QQ音乐 mid）。
+ */
+export function onlineToTrack(t: OnlineTrack, url = ""): Track {
+  return {
+    id: onlineKey(t),
+    name: t.artist ? `${t.artist} - ${t.name}` : t.name,
+    url,
+    duration: t.duration,
+    size: 0,
+    key: onlineKey(t),
+    cover: t.picUrl ?? undefined,
+    artist: t.artist || undefined,
+    album: t.album || undefined,
+    online: true,
+  };
+}
+
+/** 从在线搜索结果生成在线曲目的唯一 key（与 onlineToTrack 保持一致） */
+export function onlineKey(t: OnlineTrack): string {
+  if (t.mid) return `online:${t.source}:${t.mid}`;
+  if (t.songId > 0) return `online:${t.songId}`;
+  return `online:${t.source}:${t.hash ?? "unknown"}`;
 }
 
 /**

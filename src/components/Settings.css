@@ -312,3 +312,55 @@
   color: #6b6b6b;
   line-height: 1.8;
 }
+
+/* ── 音源脚本 ── */
+
+.stg-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #e0e0e0;
+  font-size: 12px;
+  font-family: inherit;
+  padding: 7px 10px;
+  outline: none;
+  transition: border-color 0.15s;
+}
+.stg-input:focus { border-color: #1db954; }
+.stg-input::placeholder { color: #6b6b6b; }
+
+.stg-paste-row {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.stg-paste-row .stg-add-btn { margin-top: 2px; }
+.stg-textarea {
+  resize: vertical;
+  min-height: 84px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.stg-source-meta {
+  color: #6b6b6b;
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.stg-source-chips {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: 8px;
+  vertical-align: middle;
+}
+.stg-chip {
+  border: 1px solid rgba(29, 185, 84, 0.35);
+  border-radius: 999px;
+  color: #1db954;
+  font-size: 10px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+.stg-item.off .stg-chip { border-color: rgba(255, 255, 255, 0.18); color: #6b6b6b; }

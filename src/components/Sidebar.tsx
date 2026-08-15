@@ -1,9 +1,9 @@
 import type { Playlist } from "../types";
 import {
-  IconLogo, IconHome, IconSearch, IconLibrary, IconNote, IconPlus,
+  IconLogo, IconHome, IconSearch, IconLibrary, IconNote, IconPlus, IconList,
 } from "./icons";
 
-export type NavPage = "home" | "search" | "library" | "player" | "settings";
+export type NavPage = "home" | "search" | "playlists" | "library" | "player" | "settings";
 
 interface SidebarProps {
   activePage: NavPage;
@@ -29,6 +29,7 @@ interface SidebarProps {
 const NAV_ITEMS: { page: NavPage; label: string; icon: React.ReactNode; title: string }[] = [
   { page: "home", label: "首页", icon: IconHome, title: "首页" },
   { page: "search", label: "搜索", icon: IconSearch, title: "搜索歌曲" },
+  { page: "playlists", label: "歌单", icon: IconList, title: "在线歌单" },
   { page: "library", label: "你的音乐", icon: IconLibrary, title: "你的音乐" },
 ];
 

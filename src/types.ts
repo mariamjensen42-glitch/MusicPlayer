@@ -10,6 +10,111 @@ export interface Track {
   artist?: string;
   album?: string;
   lyrics?: string;
+  /** 在线曲目（来源网络，播放走 player_play_url；不写播放历史/统计） */
+  online?: boolean;
+}
+
+/** 在线搜索到的歌曲（与 Rust OnlineTrack 对应） */
+export interface OnlineTrack {
+  /** 平台标识（lx-music 约定）："wy" 网易云 | "kg" 酷狗 | "kw" 酷我 | "tx" QQ音乐 | "mg" 咪咕 */
+  source: string;
+  /** 网易云/咪咕歌曲数字 id（酷狗为 0 用 hash；QQ音乐为 0 用 mid） */
+  songId: number;
+  /** 酷狗 FileHash（音源脚本取链用） */
+  hash?: string;
+  /** 专辑 id（音源脚本取链用） */
+  albumId?: string;
+  /** QQ音乐 songmid（字母数字串，脚本取链用） */
+  mid?: string;
+  /** QQ音乐 file.media_mid（脚本取链用） */
+  strMediaMid?: string;
+  /** 咪咕 copyrightId（脚本取链用） */
+  copyrightId?: string;
+  name: string;
+  artist: string;
+  album: string;
+  /** 秒 */
+  duration: number;
+  picUrl: string | null;
+  /** 平台接口给出的可用音质档位（从高到低：flac24bit > flac > 320k > 128k），列表行展示最高档 */
+  qualitys?: string[];
+}
+
+/* ── 音源脚本（LX Music 协议） ── */
+
+/** 音源脚本声明的平台能力（脚本内 `lx.send('inited', { sources })` 声明） */
+export interface SourceInfo {
+  type: "music";
+  actions: Array<"musicUrl" | "lyric" | "pic">;
+  qualitys: string[];
+}
+
+/** 音源脚本（与 Rust SourceScript 对应，持久化于 sources.json） */
+export interface SourceScript {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  /** 脚本 JS 源码（JSDoc 头部含 @name/@version/@author 元信息） */
+  rawScript: string;
+  enabled: boolean;
+  /** 脚本来源 URL（重新导入/更新用） */
+  url?: string;
+  /** 脚本声明的平台能力 */
+  sources?: Record<string, SourceInfo>;
+}
+
+/** 发送给音源脚本的请求载荷（lx.on('request') 的入参） */
+export interface LxRequestPayload {
+  source: string;
+  action: "musicUrl" | "lyric" | "pic";
+  info: Record<string, unknown>;
+  type?: string;
+}
+
+/** 音源脚本请求的返回值：播放 URL 字符串，或 { lyric, tlyric, ... } 歌词对象 */
+export type LxRequestResult = string | { lyric?: string; tlyric?: string; [key: string]: unknown };
+
+/** Rust lx_http 转发命令的响应 */
+export interface LxHttpResponse {
+  status: number;
+  statusText: string;
+  headers: Record<string, string>;
+  body: string;
+}
+
+/* ── 在线歌单 ── */
+
+/** 歌单摘要（与 Rust PlaylistSummary 对应） */
+export interface PlaylistSummary {
+  id: string;
+  name: string;
+  img: string | null;
+  /** 播放量展示串（如 "1.2万"） */
+  playCount?: string;
+  author?: string;
+  /** 平台标识（lx-music 约定："kg" 酷狗等） */
+  source: string;
+}
+
+/** 歌单分类标签（与 Rust PlaylistTag 对应） */
+export interface PlaylistTag {
+  id: string;
+  name: string;
+}
+
+/** 歌单详情信息（与 Rust PlaylistDetailInfo 对应） */
+export interface PlaylistDetailInfo {
+  name: string;
+  img: string | null;
+  author?: string;
+}
+
+/** 歌单详情：信息 + 曲目列表（曲目取链走音源脚本） */
+export interface PlaylistDetail {
+  info: PlaylistDetailInfo;
+  list: OnlineTrack[];
 }
 
 export interface Playlist {

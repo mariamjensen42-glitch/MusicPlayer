@@ -40,7 +40,7 @@ const EAPI_KEY: &[u8] = b"e82ckenh8dichen8";
 
 /// 生成 `/eapi/*` 网关的 `{ params }` 表单体：
 /// MD5 拼接摘要 → `url-36cd479b6b5-json-36cd479b6b5-digest` → AES-128-ECB(PKCS7) → 大写十六进制
-fn eapi_params(url: &str, object: &serde_json::Value) -> String {
+pub(crate) fn eapi_params(url: &str, object: &serde_json::Value) -> String {
     let text = object.to_string();
     let message = format!("nobody{url}use{text}md5forencrypt");
     let digest = format!("{:x}", md5::compute(message.as_bytes()));

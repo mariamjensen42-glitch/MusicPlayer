@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Track, Playlist, RustAudioTrack, PlayMode, WatchFolder, WatchIngestEvent, PlayerProgressEvent, PlayHistoryEntry, ResumeState, ReadTagResult, LyricLine } from "../types";
-import { hashHue, isTauri, isAudioFile, fileToTrack, rustToTrack, shortName, loadPlaylists, savePlaylists, loadStats, saveStats, loadQueueKeys, saveQueueKeys, loadPlayHistory, savePlayHistory, dedupeIdentity, filterNewRustTracks, loadVolume, saveVolume, loadLyricSize, saveLyricSize, loadPlayMode, savePlayMode, parseLyrics, loadFadeInMs, saveFadeInMs, loadCrossfadeMs, saveCrossfadeMs } from "../lib/utils";
+import type { Track, Playlist, RustAudioTrack, PlayMode, WatchFolder, WatchIngestEvent, PlayerProgressEvent, PlayHistoryEntry, ResumeState, ReadTagResult, LyricLine, OnlineTrack, SourceScript } from "../types";
+import { hashHue, isTauri, isAudioFile, fileToTrack, rustToTrack, shortName, loadPlaylists, savePlaylists, loadStats, saveStats, loadQueueKeys, saveQueueKeys, loadPlayHistory, savePlayHistory, dedupeIdentity, filterNewRustTracks, loadVolume, saveVolume, loadLyricSize, saveLyricSize, loadPlayMode, savePlayMode, parseLyrics, loadFadeInMs, saveFadeInMs, loadCrossfadeMs, saveCrossfadeMs, onlineToTrack } from "../lib/utils";
 import { applyKaraokeTiming, fetchOnlineLyric } from "../lib/lyrics";
+import { loadSources, resolveOnlineLyric, resolveOnlineUrl } from "../lib/sources";
+import { sourceRunner } from "../lib/sourceRunner";
 import { TitleBar } from "./TitleBar";
 import { Settings } from "./Settings";
 import { Sidebar } from "./Sidebar";
 import { HomeView } from "./HomeView";
 import { SearchView } from "./SearchView";
+import { PlaylistsView } from "./PlaylistsView";
 import { LibraryView } from "./LibraryView";
 import { PlayerBar } from "./PlayerBar";
 import { QueuePopup } from "./QueuePopup";
@@ -19,6 +22,17 @@ import "./MusicPlayer.css";
 
 export function MusicPlayer() {
   const [tracks, setTracks] = useState<Track[]>([]);
+  // 在线曲目（会话级）：搜索结果播放/加入队列时登记，供 current/队列/切歌查找
+  const [onlineTracks, setOnlineTracks] = useState<Track[]>([]);
+  // 在线搜索结果与搜索状态（搜索页「在线」tab）
+  const [onlineResults, setOnlineResults] = useState<OnlineTrack[]>([]);
+  const [onlineSearching, setOnlineSearching] = useState(false);
+  // 音源脚本列表（设置页管理；加载成功的参与在线取链/歌词）
+  const [sourceScripts, setSourceScripts] = useState<SourceScript[]>([]);
+  // 在线曲目的原始搜索信息（取链/歌词需要 songId/hash/source 等字段）
+  const onlineMetaRef = useRef<Map<string, OnlineTrack>>(new Map());
+  // 在线曲目已解析的实际音质（key 见 onlineKey；取链后记录，供列表/队列/播放条徽标展示）
+  const onlineQualityRef = useRef<Map<string, string>>(new Map());
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -30,9 +44,9 @@ export function MusicPlayer() {
   const [crossfadeMs, setCrossfadeMs] = useState(loadCrossfadeMs);
   const [query, setQuery] = useState("");
   const [toast, setToast] = useState<{ msg: string; undo?: () => void } | null>(null);
-  const [activePage, setActivePage] = useState<"home" | "search" | "library" | "player" | "settings">("home");
+  const [activePage, setActivePage] = useState<"home" | "search" | "playlists" | "library" | "player" | "settings">("home");
   // 进入全屏播放页前的来源页，返回时恢复（避免总是跳回首页）
-  const [playerReturnPage, setPlayerReturnPage] = useState<"home" | "search" | "library" | "settings">("home");
+  const [playerReturnPage, setPlayerReturnPage] = useState<"home" | "search" | "playlists" | "library" | "settings">("home");
   const [historyFolders, setHistoryFolders] = useState<string[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>(loadPlaylists);
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
@@ -77,8 +91,16 @@ export function MusicPlayer() {
   // 播放结束事件回调：始终指向最新的 handleEnded（避免事件监听闭包陈旧）
   const handleEndedRef = useRef<() => void>(() => {});
 
-  const current = tracks.find((t) => t.id === currentId) ?? null;
+  const current = tracks.find((t) => t.id === currentId) ?? onlineTracks.find((t) => t.id === currentId) ?? null;
+  /** 当前在线曲目已解析的音质（本地曲目无此概念） */
+  const currentQuality = current?.online ? onlineQualityRef.current.get(current.key) : undefined;
   const infoTrack = infoTrackKey ? tracks.find((t) => t.key === infoTrackKey) ?? null : null;
+
+  /** 跨本地/在线查找曲目（在线曲目仅存于会话内 onlineTracks） */
+  const findTrack = (id: string): Track | undefined =>
+    tracks.find((t) => t.id === id) ?? onlineTracks.find((t) => t.id === id);
+  const findTrackByKey = (key: string): Track | undefined =>
+    tracks.find((t) => t.key === key) ?? onlineTracks.find((t) => t.key === key);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -129,7 +151,7 @@ export function MusicPlayer() {
   // tracksRef 与 tracks 状态保持同步
   useEffect(() => { tracksRef.current = tracks; }, [tracks]);
 
-  // 当前曲目歌词：嵌入标签优先，否则在线获取（带会话缓存与切歌竞态保护）
+  // 当前曲目歌词：嵌入标签优先；在线曲目先试音源脚本歌词，再回落在线歌词接口
   useEffect(() => {
     const t = current;
     if (!t) {
@@ -148,7 +170,21 @@ export function MusicPlayer() {
     }
     let cancelled = false;
     setLyricsLoading(true);
-    void fetchOnlineLyric(t).then((res) => {
+    const meta = t.online ? onlineMetaRef.current.get(t.id) : undefined;
+    const task = meta
+      ? resolveOnlineLyric(meta).then((res) => {
+          if (res) {
+            const script = sourceScripts.find((s) => s.id === res.sourceId);
+            return {
+              lines: applyKaraokeTiming(parseLyrics(res.lyric), t.duration),
+              source: script?.name ?? "音源脚本",
+              raw: res.lyric,
+            };
+          }
+          return fetchOnlineLyric(t);
+        })
+      : fetchOnlineLyric(t);
+    void task.then((res) => {
       if (cancelled) return;
       setLyricsLoading(false);
       if (res) {
@@ -162,7 +198,8 @@ export function MusicPlayer() {
       }
     });
     return () => { cancelled = true; };
-  }, [current?.key, current?.lyrics]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current?.key, current?.lyrics, sourceScripts]);
 
   // undoStackRef 与 undoStack 保持同步
   useEffect(() => { undoStackRef.current = undoStack; }, [undoStack]);
@@ -180,6 +217,31 @@ export function MusicPlayer() {
     // 将持久化的音量与淡入淡出配置同步到 rodio 后端
     void playerInvoke("player_set_volume", { volume });
     void playerInvoke("player_set_fade_config", { fadeInMs, crossfadeMs });
+  }, []);
+
+  // 启动时加载音源脚本并启用（加载失败的跳过，不阻断其他音源）
+  useEffect(() => {
+    if (!isTauri()) return;
+    let cancelled = false;
+    void (async () => {
+      const scripts = await loadSources();
+      if (cancelled) return;
+      setSourceScripts(scripts);
+      sourceRunner.setScripts(scripts);
+      for (const s of scripts) {
+        if (!s.enabled) continue;
+        try {
+          const sources = await sourceRunner.loadScript(s);
+          if (cancelled) return;
+          if (sources) {
+            setSourceScripts((prev) => prev.map((x) => (x.id === s.id ? { ...x, sources: sources as SourceScript["sources"] } : x)));
+          }
+        } catch {
+          // 加载失败的音源不参与取链
+        }
+      }
+    })();
+    return () => { cancelled = true; };
   }, []);
 
   // 监听 Rust 后端推送的入库事件，自动将新曲目加入列表（无需手动刷新）
@@ -332,12 +394,30 @@ export function MusicPlayer() {
   }, [showToast]);
 
   function playTrack(id: string) {
-    const t = tracks.find((x) => x.id === id);
+    const t = findTrack(id);
     if (!t) return;
     if (!isTauri()) { showToast("播放需要桌面应用"); return; }
     setCurrentId(id);
     setProgress(0);
     if (t.duration > 0) setDuration(t.duration);
+    if (t.online) {
+      if (t.url) {
+        // 已取链：直接流式播放（crossfade 由后端 PlayUrl 处理），不记历史/统计
+        void playerInvoke("player_play_url", { url: t.url, duration: t.duration, start: 0, play: true }, "无法播放该歌曲");
+        return;
+      }
+      // 队列/自动续播路径：登记时尚未取链，先解析再播放
+      const meta = onlineMetaRef.current.get(t.id);
+      if (!meta) { showToast("无法播放该歌曲：缺少在线信息"); return; }
+      void resolveOnlineUrl(meta)
+        .then(({ url, quality }) => {
+          onlineQualityRef.current.set(t.key, quality);
+          setOnlineTracks((prev) => prev.map((x) => (x.id === t.id ? { ...x, url } : x)));
+          void playerInvoke("player_play_url", { url, duration: t.duration, start: 0, play: true }, "无法播放该歌曲");
+        })
+        .catch((e: any) => { showToast(e?.toString?.() ?? "获取播放链接失败"); });
+      return;
+    }
     // 交由 rodio 后端解码播放（path 即磁盘路径）
     void playerInvoke("player_play", { path: t.key, start: 0, play: true }, "无法播放该文件");
     // 播放历史：最新在前，同曲目刷新时间，最多保留 50 条
@@ -354,6 +434,74 @@ export function MusicPlayer() {
       return next;
     });
   }
+
+  /** 登记在线曲目到会话列表（重复 songId 不重复登记），返回对应的 Track */
+  function registerOnlineTrack(t: OnlineTrack, url = ""): Track {
+    const track = onlineToTrack(t, url);
+    onlineMetaRef.current.set(track.id, t);
+    setOnlineTracks((prev) => (prev.some((x) => x.key === track.key) ? prev : [...prev, track]));
+    return track;
+  }
+
+  /** 播放在线搜索结果：音源脚本取链（内置网易云接口兜底），再走统一播放流程 */
+  async function playOnlineTrack(t: OnlineTrack) {
+    if (!isTauri()) { showToast("播放需要桌面应用"); return; }
+    let url: string;
+    let quality: string;
+    try {
+      ({ url, quality } = await resolveOnlineUrl(t));
+    } catch (e: any) {
+      showToast(e?.toString?.() ?? "获取播放链接失败");
+      return;
+    }
+    const track = registerOnlineTrack(t, url);
+    onlineQualityRef.current.set(track.key, quality);
+    playTrack(track.id);
+  }
+
+  /** 在线搜索结果加入队列（先登记，队列面板即可显示） */
+  function addOnlineToQueue(t: OnlineTrack) {
+    const track = registerOnlineTrack(t);
+    addToQueue(track.key);
+  }
+
+  /** 在线搜索结果设为下一首播放（先登记） */
+  function playOnlineNext(t: OnlineTrack) {
+    const track = registerOnlineTrack(t);
+    playNext(track.key);
+  }
+
+  /** 播放整个在线列表（歌单）：注册全部曲目，第一首直接播，其余依次入队 */
+  function playOnlineAll(list: OnlineTrack[]) {
+    if (list.length === 0) { showToast("该歌单暂无歌曲"); return; }
+    const [first, ...rest] = list;
+    let next = queueKeys;
+    for (const t of rest) {
+      const track = registerOnlineTrack(t);
+      if (!next.includes(track.key)) next = [...next, track.key];
+    }
+    setQueueKeys(next);
+    saveQueueKeys(next);
+    void playOnlineTrack(first);
+    showToast(`开始播放「${first.name}」${rest.length > 0 ? `及 ${rest.length} 首` : ""}`);
+  }
+
+  /** 在线搜索（网易云）；失败返回空列表并由调用方提示 */
+  const onlineSearchSeq = useRef(0);
+  const searchOnline = useCallback(async (q: string): Promise<OnlineTrack[]> => {
+    if (!isTauri()) return [];
+    const seq = ++onlineSearchSeq.current;
+    setOnlineSearching(true);
+    try {
+      return await invoke<OnlineTrack[]>("search_online", { query: q, page: 1, limit: 30 });
+    } catch (e: any) {
+      showToast(e?.toString?.() ?? "在线搜索失败");
+      return [];
+    } finally {
+      // 只在最后一次请求完成时收起「搜索中」提示
+      if (seq === onlineSearchSeq.current) setOnlineSearching(false);
+    }
+  }, [showToast]);
   /** 恢复上次播放位置：载入曲目并按保存位置续播（playing=false 时仅载入不播放） */
   function resumePlayback(t: Track, resume: ResumeState) {
     // 文件时长已变化（被替换等）时从头播放
@@ -454,7 +602,7 @@ export function MusicPlayer() {
     return pl.trackKeys.map((k) => tracks.find((t) => t.key === k)).filter((t): t is Track => !!t);
   }
   const activeTracks = getActiveTracks();
-  const queueTracks = useMemo(() => queueKeys.map((k) => tracks.find((t) => t.key === k)).filter((t): t is Track => !!t), [queueKeys, tracks]);
+  const queueTracks = useMemo(() => queueKeys.map((k) => findTrackByKey(k)).filter((t): t is Track => !!t), [queueKeys, tracks, onlineTracks]);
   const topPlayed = useMemo(() => {
     return Object.entries(stats).filter(([,s]) => s.count >= 2).sort((a,b) => b[1].count - a[1].count).slice(0,6).map(([k]) => tracks.find(t => t.key === k)).filter((t): t is Track => !!t);
   }, [stats, tracks]);
@@ -489,11 +637,13 @@ export function MusicPlayer() {
     // 队列优先：续播队列中的下一首（不消费队列）
     const nextKey = nextQueueKey();
     if (nextKey) {
-      const t = tracks.find((x) => x.key === nextKey);
+      const t = findTrackByKey(nextKey);
       if (t) { playTrack(t.id); return; }
     }
     // 单曲循环：曲目已播完被移出队列，需重新 append 播放
     if (mode === "loop") { playTrack(currentId); return; }
+    // 在线曲目不在本地列表中：不自动跳转到本地列表，播完即停
+    if (current?.online) { setPlaying(false); return; }
     if (mode === "random") { const id = randomNextId(); if (id) playTrack(id); return; }
     const idx = activeTracks.findIndex((t) => t.id === currentId);
     if (idx < activeTracks.length - 1) playTrack(activeTracks[idx + 1].id);
@@ -503,10 +653,12 @@ export function MusicPlayer() {
     // 队列优先：续播队列中的下一首（不消费队列）
     const nextKey = nextQueueKey();
     if (nextKey) {
-      const t = tracks.find((x) => x.key === nextKey);
+      const t = findTrackByKey(nextKey);
       if (t) { playTrack(t.id); return; }
     }
     if (activeTracks.length === 0 || !currentId) return;
+    // 在线曲目不在本地列表中：不参与本地列表的下一首（队列优先已处理）
+    if (current?.online) return;
     let n: number;
     if (mode === "random") { const id = randomNextId(); if (id) { playTrack(id); return; } n = 0; }
     else { const idx = activeTracks.findIndex((t) => t.id === currentId); if (idx < 0) { playTrack(activeTracks[0].id); return; } n = (idx + 1) % activeTracks.length; }
@@ -515,6 +667,8 @@ export function MusicPlayer() {
   function prev() {
     if (activeTracks.length === 0 || !currentId) return;
     if (progress > 3) { seek(0); return; }
+    // 在线曲目不在本地列表中：不参与本地列表的上一首
+    if (current?.online) return;
     const idx = activeTracks.findIndex((t) => t.id === currentId);
     if (idx < 0) { playTrack(activeTracks[0].id); return; }
     playTrack(activeTracks[(idx - 1 + activeTracks.length) % activeTracks.length].id);
@@ -576,6 +730,7 @@ export function MusicPlayer() {
   async function saveLyricToTag() {
     const t = current;
     if (!t || !lyricRaw) return;
+    if (t.online) { showToast("在线歌曲没有本地文件，无法保存到标签"); return; }
     try {
       await invoke("write_tag", { path: t.key, request: { lyrics: lyricRaw } });
       showToast("已保存到歌曲标签");
@@ -766,7 +921,7 @@ export function MusicPlayer() {
 
   /** 直接播放队列中的某首：保留在队列中，仅切换播放（列表高亮当前曲目） */
   function playFromQueue(key: string) {
-    const t = tracks.find((x) => x.key === key);
+    const t = findTrackByKey(key);
     if (t) playTrack(t.id);
   }
 
@@ -883,7 +1038,7 @@ export function MusicPlayer() {
                 </svg>
               </button>
             ) : (
-              <span className="sp-topbar-title">{activePage === "home" ? "首页" : activePage === "search" ? "搜索" : activePage === "player" ? "正在播放" : activePage === "settings" ? "设置" : "你的音乐"}</span>
+              <span className="sp-topbar-title">{activePage === "home" ? "首页" : activePage === "search" ? "搜索" : activePage === "playlists" ? "歌单" : activePage === "player" ? "正在播放" : activePage === "settings" ? "设置" : "你的音乐"}</span>
             )}
           </header>
 
@@ -910,13 +1065,34 @@ export function MusicPlayer() {
               query={query}
               filtered={filtered}
               currentId={currentId}
+              onlineResults={onlineResults}
+              onlineSearching={onlineSearching}
               onQueryChange={setQuery}
+              onSearchOnline={searchOnline}
+              onOnlineResultsChange={setOnlineResults}
               onPlay={playTrack}
+              onPlayOnline={(t) => void playOnlineTrack(t)}
               onAddToQueue={addToQueue}
+              onAddToQueueOnline={addOnlineToQueue}
               onPlayNext={playNext}
+              onPlayNextOnline={playOnlineNext}
               onRemoveTrack={removeTrack}
+              qualityOf={(key) => onlineQualityRef.current.get(key)}
             />
           )}
+
+          {/* ---------- 歌单 ----------
+              常驻渲染（隐藏而非卸载）：进入播放页再返回时不丢浏览状态、不重复请求 */}
+          <div style={{ display: activePage === "playlists" ? "contents" : "none" }}>
+            <PlaylistsView
+              currentId={currentId}
+              onPlayOnline={(t) => void playOnlineTrack(t)}
+              onPlayOnlineAll={playOnlineAll}
+              onAddOnlineToQueue={addOnlineToQueue}
+              onToast={showToast}
+              qualityOf={(key) => onlineQualityRef.current.get(key)}
+            />
+          </div>
 
           {/* ---------- 设置 ---------- */}
           {activePage === "settings" && (
@@ -928,6 +1104,8 @@ export function MusicPlayer() {
               mode={mode}
               fadeInMs={fadeInMs}
               crossfadeMs={crossfadeMs}
+              sourceScripts={sourceScripts}
+              onSourceScriptsChange={setSourceScripts}
               onModeChange={(m) => { setMode(m); savePlayMode(m); }}
               onFadeInChange={changeFadeIn}
               onCrossfadeChange={changeCrossfade}
@@ -986,6 +1164,7 @@ export function MusicPlayer() {
 
       {/* ---------- 底部播放栏 ---------- */}
       <PlayerBar        current={current}
+        quality={currentQuality}
         playing={playing}
         mode={mode}
         progress={progress}
@@ -1012,6 +1191,7 @@ export function MusicPlayer() {
           current={current}
           playing={playing}
           hue={hue}
+          qualityOf={(key) => onlineQualityRef.current.get(key)}
           onClose={() => setQueueOpen(false)}
           onPlayFromQueue={playFromQueue}
           onRemoveQueueItem={removeQueueItem}
@@ -1023,6 +1203,7 @@ export function MusicPlayer() {
       {activePage === "player" && current && (
         <NowPlaying
           current={current}
+          quality={currentQuality}
           playing={playing}
           mode={mode}
           progress={progress}
